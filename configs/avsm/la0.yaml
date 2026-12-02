@@ -24,8 +24,8 @@ model:
       refine_dims: expr_jaw    # correct expression + jaw only; head rotation and eyes pass through from SA2F
     lambdas:
       sync_loss: 1.0
-      mask_loss: 772.0         # equal gradient to the sync term, measured with the OLD la200 SA2F (2026-11-27).
-                               # TODO: re-measure for this SA2F and update here and in the paper
+      mask_loss: 700.0         # fixed choice (not re-measured for this SA2F). The old la200 SA2F gave 772 for equal
+                               # gradient to the sync term (2026-11-27); 700 is in that range.
       delta_reg: 0.0
     learning_rate: 0.0001
     weight_decay: 0.01

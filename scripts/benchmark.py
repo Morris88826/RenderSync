@@ -35,7 +35,11 @@ p.add_argument("--audio", default="samples/audio.wav")
 p.add_argument("--avatar", default="samples/elon_musk.pt")
 p.add_argument("--no_render", action="store_true")
 p.add_argument("--warmup_steps", type=int, default=50)
+p.add_argument("--threads", type=int, default=1,
+               help="PyTorch CPU threads. Keep small: the per-step CPU work is tiny, and many threads can exhaust a "
+                    "container CPU quota and stall the process for tens of ms")
 args = p.parse_args()
+torch.set_num_threads(args.threads)
 
 
 def sync_time():
@@ -62,6 +66,7 @@ query = "--query-gpu=name,utilization.gpu,memory.used --format=csv,noheader"
 visible = os.environ.get("CUDA_VISIBLE_DEVICES", str(gpu)).split(",")[gpu]
 info = subprocess.run(f"nvidia-smi -i {visible} {query}", shell=True, capture_output=True, text=True).stdout.strip()
 print(f"GPU {visible}: {info}   (name, utilisation, memory used before the run)")
+print(f"CPU threads: {torch.get_num_threads()} (--threads)")
 wav = load_audio(args.audio)
 duration = wav.shape[0] / 16000
 print(f"audio: {args.audio}, {duration:.2f} s\n")

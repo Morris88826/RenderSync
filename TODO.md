@@ -11,7 +11,7 @@ cp logs/RenderSync/<la200 run id>/checkpoints/<best>.ckpt checkpoints/sa2f_la200
 
 3. Evaluate the three SA2F models in streaming mode and pick the main one (la0 or la200). The streaming evaluation and inference code for the new models isn't written yet (gap 1). That has to come before this step.
 
-4. Re-measure λ_mask for the chosen SA2F, then update mask_loss in configs/avsm/la<main>.yaml and in the paper. avsm_grad_balance.py hasn't been ported to the clean repo yet; it only exists in the research repo.
+4. λ_mask is fixed at 700 (configs/avsm/la*.yaml); no re-measurement planned. Make sure the paper states 700 as a chosen value, not as an equal-gradient measurement.
 
 5. Train the main AVSM:
 python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la<main>.yaml --trainer.logger.name avsm_la<main>
