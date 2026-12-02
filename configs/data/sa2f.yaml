@@ -1,0 +1,9 @@
+data:
+  class_path: rendersync.data.SA2FDataModule
+  init_args:
+    metadata_path: data/metadata.csv   # columns: audio_path, subject_id, split
+    batch_size: 8
+    num_workers: 4
+    pin_memory: true
+    segment_size: 48000                # 3 s of 16 kHz audio = 75 frames
+    sample_rate: 16000

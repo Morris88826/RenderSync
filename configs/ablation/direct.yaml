@@ -1,0 +1,5 @@
+# Ablation: non-residual refiner. Predicts the refined FLAME directly instead of m_hat + delta
+model:
+  init_args:
+    avsm_args:
+      residual: false

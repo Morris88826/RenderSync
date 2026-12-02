@@ -1,0 +1,11 @@
+data:
+  class_path: rendersync.data.AVSMDataModule
+  init_args:
+    metadata_path: data/metadata.csv
+    batch_size: 2                      # each sample renders a 5-frame 512x512 window with gradients
+    num_workers: 4
+    pin_memory: true
+    segment_size: 48000                # 3 s of audio context for the frozen SA2F
+    sample_rate: 16000
+    min_left_context_frames: 10
+    right_margin_frames: 0             # set to the SA2F's output_delay (avsm/la*.yaml do this)

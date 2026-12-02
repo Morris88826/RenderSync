@@ -1,0 +1,5 @@
+# Ablation: sync loss only (no masked reconstruction loss)
+model:
+  init_args:
+    lambdas:
+      mask_loss: 0.0

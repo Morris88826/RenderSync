@@ -1,0 +1,42 @@
+# Configs
+
+Every paper experiment is a combination of these files, run from the repo root with
+`python train.py fit -c ... -c ...` (`default.yaml`, holding the trainer, W&B logger and checkpointing, is loaded
+automatically).
+
+```
+default.yaml          trainer / W&B logger / checkpointing (shared)
+data/sa2f.yaml        audio + tracked FLAME, 3 s segments
+data/avsm.yaml        audio + video frames + reference avatar
+sa2f/la0.yaml         SA2F,   0 ms look-ahead (strictly causal)
+sa2f/la80.yaml        SA2F,  80 ms look-ahead (output delay 2 x 40 ms)
+sa2f/la200.yaml       SA2F, 200 ms look-ahead (output delay 5 x 40 ms)
+avsm/la{0,80,200}     AVSM on top of the matching SA2F (expression + jaw only)
+ablation/*.yaml       AVSM ablations, applied on top of the main avsm/la*.yaml
+```
+
+## Runs
+
+| Step | Configs after `fit` | Used in |
+|---|---|---|
+| 1. SA2F | `-c configs/data/sa2f.yaml -c configs/sa2f/la{0,80,200}.yaml` | R3b; the chosen one is "Ours (-AVSM)" (R1, R1b) and "SA2F only" (R2) |
+| 2. Main AVSM | `-c configs/data/avsm.yaml -c configs/avsm/la<main>.yaml` | "Ours" (R1, R1b, R2 full model), R3b "+ AVSM" |
+| 3. Ablations | `... -c configs/avsm/la<main>.yaml -c configs/ablation/<name>.yaml` | R2 |
+| 4. Other AVSMs | `-c configs/data/avsm.yaml -c configs/avsm/la<other>.yaml` | R3b "+ AVSM" rows |
+
+Ablations: `no_sync` (λ_sync = 0), `no_mask` (λ_mask = 0), `direct` (no residual), `no_audio` (past motion as keys),
+`finetune_sa2f` (no AVSM; SA2F fine-tuned with the same losses).
+
+## Before step 2
+
+- Copy each trained SA2F checkpoint to `checkpoints/sa2f_la{0,80,200}.ckpt`; the AVSM configs read it from there.
+- Re-measure `mask_loss` (λ_mask) for the chosen SA2F and update `avsm/la*.yaml` and the paper. 772 was measured with
+  the old la200 SA2F (`scripts/avsm_grad_balance.py` in the research repo; not ported yet).
+- `avsm/la80` and `avsm/la200` set `data.right_margin_frames` to their SA2F's output delay, so the sync window
+  always has motion. AVSM aligns output frame t with GT frame t − delay itself.
+
+## Look-ahead
+
+Only `la0` has no look-ahead. `la80` and `la200` use a causal network whose output is delayed by 80 / 200 ms, so the
+face for frame t uses audio up to t + 80 / 200 ms: that is look-ahead, paid for as latency. Describe them as
+"causal network with an N ms output delay (N ms look-ahead)", not as "no look-ahead".

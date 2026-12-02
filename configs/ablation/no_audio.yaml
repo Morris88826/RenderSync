@@ -1,0 +1,7 @@
+# Ablation: refiner without audio. Same network, keys/values are the past 200 ms of coarse motion,
+# which tests whether the gain comes from audio conditioning or just from the extra network
+model:
+  init_args:
+    avsm_args:
+      use_audio: false
+      motion_window: 5

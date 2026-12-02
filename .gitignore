@@ -1,0 +1,9 @@
+deployment
+__pycache__/
+*.pyc
+/checkpoints/
+/data/
+/logs/
+wandb/
+/outputs/
+.vscode/

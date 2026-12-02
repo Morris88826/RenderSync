@@ -1,0 +1,6 @@
+# Control: no AVSM. Fine-tune SA2F's motion encoder + decoder directly with the same rendering losses
+# (sync + masked reconstruction), same data / renderer / SyncNet / optimiser / schedule
+model:
+  init_args:
+    use_refiner: false
+    finetune_sa2f: true

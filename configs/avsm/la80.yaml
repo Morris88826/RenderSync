@@ -1,0 +1,44 @@
+# AVSM on top of the 80 ms SA2F (configs/sa2f/la80.yaml, output_delay 2).
+#   python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la80.yaml --trainer.logger.name avsm_la80
+# Ablations (on the main model's SA2F only), e.g.:
+#   python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la80.yaml -c configs/ablation/no_sync.yaml \
+#       --trainer.logger.name avsm_la80_no_sync
+model:
+  class_path: rendersync.training.AVSMModule
+  init_args:
+    sa2f_ckpt: checkpoints/sa2f_la80.ckpt   # copy the trained SA2F checkpoint here
+    renderer: checkpoints/renderer
+    flame: checkpoints/flame/FLAME_with_eye.pt
+    syncnet_ckpt: checkpoints/syncnet/syncnet_lrs2_80k.ckpt
+    s3fd: checkpoints/syncnet/s3fd.pth
+    avsm_args:
+      motion_dim: 112
+      audio_dim: 512
+      d_model: 256
+      num_heads: 4
+      num_layers: 3
+      dim_feedforward: 1024
+      dropout: 0.1
+      window_tokens: 10        # 200 ms of PAST audio features ending at each frame (adds no look-ahead)
+      tokens_per_frame: 2
+      refine_dims: expr_jaw    # correct expression + jaw only; head rotation and eyes pass through from SA2F
+    lambdas:
+      sync_loss: 1.0
+      mask_loss: 772.0         # equal gradient to the sync term, measured with the OLD la200 SA2F (2026-11-27).
+                               # TODO: re-measure for this SA2F and update here and in the paper
+      delta_reg: 0.0
+    learning_rate: 0.0001
+    weight_decay: 0.01
+    detector_batch_size: 32
+    mask_reduction: alpha_mean # masked loss averaged over avatar pixels
+data:
+  init_args:
+    right_margin_frames: 2   # = SA2F output_delay: the sync window must end 2 frames before the segment end
+trainer:
+  accelerator: gpu
+  devices: "0,1"
+  num_nodes: 1
+  max_epochs: 50
+  strategy: ddp_find_unused_parameters_true
+  inference_mode: false        # the 3DGS rasterizer creates requires_grad tensors even in eval
+  limit_val_batches: 100

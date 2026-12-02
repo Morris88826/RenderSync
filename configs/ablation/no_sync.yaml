@@ -1,0 +1,5 @@
+# Ablation: masked reconstruction loss only (no SyncNet supervision)
+model:
+  init_args:
+    lambdas:
+      sync_loss: 0.0
