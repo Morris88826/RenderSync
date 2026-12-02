@@ -88,11 +88,6 @@ checkpoints/
   syncnet/                    SyncNet and S3FD face detector (training only)
   flame/FLAME_with_eye.pt     FLAME model: NOT included, see below
 ```
-<!-- TODO: check which AVSM checkpoints are released -->
-
-The FLAME model may not be redistributed. Register at [flame.is.tue.mpg.de](https://flame.is.tue.mpg.de), accept the
-license, and place `FLAME_with_eye.pt` in `checkpoints/flame/`.
-<!-- TODO: say how to obtain FLAME_with_eye.pt (e.g. from the GAGAvatar resources) -->
 
 ### Inference
 
