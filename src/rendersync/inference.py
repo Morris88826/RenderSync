@@ -43,15 +43,21 @@ class RenderSync:
 
     @classmethod
     def load(cls, sa2f_ckpt: str, avsm_ckpt: str | None = None, device: str = "cuda") -> "RenderSync":
-        """sa2f_ckpt: a trained SA2F (train.py, configs/sa2f/*). avsm_ckpt: an AVSM trained on that SA2F, or None."""
+        """sa2f_ckpt: a trained SA2F (train.py, configs/sa2f/*). avsm_ckpt: an AVSM trained on that SA2F, or None.
+        The finetune_sa2f control (configs/ablation/finetune_sa2f.yaml) has no refiner: its checkpoint holds the
+        fine-tuned SA2F weights, which replace those of sa2f_ckpt."""
         encoder, sa2f, delay = load_sa2f(sa2f_ckpt)
         refiner = None
         if avsm_ckpt is not None:
             ckpt = torch.load(avsm_ckpt, map_location="cpu", weights_only=False)
-            hp = ckpt["hyper_parameters"]
-            refiner = AVSMRefiner(**(hp["avsm_args"] or {}))
-            refiner.load_state_dict({k[len("refiner."):]: v for k, v in ckpt["state_dict"].items()
-                                     if k.startswith("refiner.")})
+            hp, sd = ckpt["hyper_parameters"], ckpt["state_dict"]
+            if "avsm_args" not in hp:
+                raise ValueError(f"{avsm_ckpt} is not an AVSM checkpoint (an SA2F one? pass it as the SA2F)")
+            if hp.get("finetune_sa2f", False):
+                sa2f.load_state_dict({k[len("sa2f."):]: v for k, v in sd.items() if k.startswith("sa2f.")})
+            if hp.get("use_refiner", True):
+                refiner = AVSMRefiner(**(hp["avsm_args"] or {}))
+                refiner.load_state_dict({k[len("refiner."):]: v for k, v in sd.items() if k.startswith("refiner.")})
         return cls(encoder, sa2f, delay, refiner, device)
 
     @property
