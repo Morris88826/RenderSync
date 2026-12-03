@@ -1,5 +1,5 @@
 """Generate RenderSync videos for the evaluation set (as the baselines' evaluation.py: one video per clip of
-metadata.csv, then score them all with scripts/evaluate.py).
+metadata.csv, then score them all with evaluations/evaluate_overall.py and evaluate_mouth.py).
 
     python scripts/evaluation.py --sa2f checkpoints/sa2f_la0.ckpt                                  # -> evaluations/data/sa2f_la0
     python scripts/evaluation.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt # -> evaluations/data/sa2f_la0+avsm_la0

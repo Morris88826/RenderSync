@@ -1,14 +1,15 @@
-"""Evaluate generated talking-head videos against the GT videos: PSNR, SSIM, LPIPS and lip sync (LSE-C / LSE-D).
+"""Whole-frame evaluation of generated talking-head videos against the GT videos: PSNR, SSIM, LPIPS and lip sync
+(LSE-C / LSE-D). For the mouth region alone, aligned per frame, see evaluate_mouth.py.
 
-    python evaluations/evaluate.py                                      # every method folder in evaluations/data/
-    python evaluations/evaluate.py --methods ditto sadtalker --max_clips 5
-    python evaluations/evaluate.py --summary_only                       # rewrite summary.csv from the per-method csv files
+    python evaluations/evaluate_overall.py                                      # every method folder in evaluations/data/
+    python evaluations/evaluate_overall.py --methods ditto sadtalker --max_clips 5
+    python evaluations/evaluate_overall.py --summary_only                       # rewrite summary.csv from the per-method csv files
 
 Layout: <root>/GT/videos/<clip>.mp4 (GT video with its audio track; --gt_dir) and <root>/<method>/<clip>.mp4 for
 each method (every other folder of <root> with .mp4 files, e.g. ditto/, sadtalker/, sa2f_la0+avsm_la0/, as written by
 the evaluation.py scripts), with the same file names. A method's video needs no audio: lip sync is scored against the GT audio of the clip.
 
-Results go to evaluations/results/ (--results; kept out of the data folder, which git ignores): <method>.csv, one row
+Results go to evaluations/results/overall/ (--results; kept out of the data folder, which git ignores): <method>.csv, one row
 per clip (clips already there are skipped on a rerun, so delete the file, or rows of it, to re-evaluate), and
 summary.csv (mean over clips per method, of every method scored so far, with rtf / fps from <root>/<method>/
 metrics.json). "gt" is scored too, for the lip-sync reference: gt.csv.
@@ -254,7 +255,7 @@ def summarize(df: pd.DataFrame, args) -> pd.DataFrame:
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", default=os.path.join(HERE, "data"), help="folder with one folder per method")
-    p.add_argument("--results", default=os.path.join(HERE, "results"), help="where the scores go")
+    p.add_argument("--results", default=os.path.join(HERE, "results", "overall"), help="where the scores go")
     p.add_argument("--gt_dir", default="GT/videos", help="GT videos, relative to --root")
     p.add_argument("--methods", nargs="+", default=None, help="method folders (default: all but GT)")
     p.add_argument("--max_clips", type=int, default=None)

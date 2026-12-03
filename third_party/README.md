@@ -11,4 +11,4 @@ original code are marked `RenderSync:`.
 | `pytorch3d/` | [facebookresearch/pytorch3d](https://github.com/facebookresearch/pytorch3d) `HarmonicEmbedding`, verbatim | BSD-3-Clause | renderer direction encoding |
 | `syncnet/` | [Morris88826/SyncNet](https://github.com/Morris88826/SyncNet): network, mel spectrogram (from [Wav2Lip](https://github.com/Rudrabha/Wav2Lip)) | Wav2Lip code: non-commercial research | lip-sync expert for AVSM |
 | `syncnet/face_detection/` | S3FD from [1adrianb/face-alignment](https://github.com/1adrianb/face-alignment), via Wav2Lip (box detection only) | BSD-3-Clause | face crop for SyncNet |
-| `syncnet_python/` | [joonson/syncnet_python](https://github.com/joonson/syncnet_python) `SyncNetModel.py` | MIT (`syncnet_python/LICENSE.md`) | LSE-C / LSE-D evaluation (`scripts/evaluate.py`) |
+| `syncnet_python/` | [joonson/syncnet_python](https://github.com/joonson/syncnet_python) `SyncNetModel.py` | MIT (`syncnet_python/LICENSE.md`) | LSE-C / LSE-D evaluation (`evaluations/evaluate_overall.py`) |
