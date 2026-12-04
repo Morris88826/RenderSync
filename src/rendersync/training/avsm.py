@@ -6,6 +6,12 @@
     frozen SyncNet : sync score S(images, audio)
 
     loss = sync_loss x (1 - S) + mask_loss x mean over avatar pixels of (alpha x (images - GT))^2
+         + eye_reg x mean over eye / brow vertices of |FLAME(refined) - FLAME(SA2F)|^2  (mm^2)
+
+The eye term: FLAME's 100 expression components are global, so a correction made for the mouth also moves the
+eyelids and brows, which neither SyncNet (lower half only) nor the pixel loss (small area, unpredictable blinks)
+constrains. It keeps the upper face as SA2F made it. Expression is linear in FLAME, so the term is exact
+and cheap: d^T G d with G = E_eye^T E_eye / n_eye (100 x 100), d the expression correction.
 
 Frames are indexed by output time, as SA2F emits them: with an SA2F output delay d, output frame t describes GT
 frame t - d. AVSM refines frame t from audio up to output time t, so it adds no look-ahead or latency.
@@ -34,6 +40,23 @@ from ..models.renderer import GSRenderer
 from ..models.syncnet import SYNCNET_T, SyncNetExpert
 from .sa2f import load_sa2f
 
+EYE_LANDMARKS = list(range(17, 27)) + list(range(36, 48))     # brows + eyes of the 68-point scheme
+FLAME_EYEBALL_START = 3931                                     # vertices 3931: are the eyeballs (eye pose, not expr)
+
+
+def eye_region_gram(flame_path: str, radius: float = 0.015) -> torch.Tensor:
+    """G [100, 100] such that d^T G d = mean over eye / brow vertices of the squared displacement (mm^2) that the
+    expression offset d produces. Eye region: template vertices within `radius` (m) of the brow / eye landmarks."""
+    f = torch.load(flame_path, map_location="cpu", weights_only=False)
+    fm, lm = f["flame_model"], f["lmk_embeddings"]
+    v, faces = torch.as_tensor(fm["v_template"]).float(), torch.as_tensor(fm["f"]).long()
+    fi = torch.as_tensor(lm["full_lmk_faces_idx"])[0].long()
+    bc = torch.as_tensor(lm["full_lmk_bary_coords"])[0].float()
+    lmk = (v[faces[fi[EYE_LANDMARKS]]] * bc[EYE_LANDMARKS, :, None]).sum(1)
+    region = (torch.cdist(v, lmk).min(1).values < radius) & (torch.arange(len(v)) < FLAME_EYEBALL_START)
+    e = torch.as_tensor(fm["shapedirs"])[region, :, 300:400].float() * 1000.0     # mm per unit of expression
+    return torch.einsum("vck,vcl->kl", e, e) / int(region.sum())
+
 
 class AVSMModule(pl.LightningModule):
     def __init__(
@@ -44,24 +67,28 @@ class AVSMModule(pl.LightningModule):
         syncnet_ckpt: str | None,               # None: no sync loss
         s3fd: str,                              # face detector weights for SyncNet's face crop
         avsm_args: dict | None = None,          # AVSMRefiner arguments
-        lambdas: dict | None = None,            # {"sync_loss", "mask_loss", "delta_reg"}
+        lambdas: dict | None = None,            # {"sync_loss", "mask_loss", "delta_reg", "eye_reg"}
         learning_rate: float = 1e-4,
         weight_decay: float = 1e-2,
         detector_batch_size: int = 32,
         use_refiner: bool = True,
         finetune_sa2f: bool = False,
         mask_reduction: str = "alpha_mean",     # "alpha_mean": mean over avatar pixels; "mean": over all pixels
+        eye_radius: float = 0.015,              # eye / brow region for eye_reg: vertices within this (m) of landmarks
     ):
         super().__init__()
         assert mask_reduction in ("alpha_mean", "mean"), mask_reduction
         assert use_refiner or finetune_sa2f, "nothing to train: set use_refiner and/or finetune_sa2f"
         self.save_hyperparameters()
         self.strict_loading = False             # checkpoints hold only the trained weights
-        self.lambdas = {"sync_loss": 1.0, "mask_loss": 1.0, "delta_reg": 0.0, **(lambdas or {})}
+        self.lambdas = {"sync_loss": 1.0, "mask_loss": 1.0, "delta_reg": 0.0, "eye_reg": 0.0, **(lambdas or {})}
 
         self.encoder, self.sa2f, self.output_delay = load_sa2f(sa2f_ckpt)
+        self.sa2f_ref = None
         if finetune_sa2f:      # control run: train SA2F itself (the audio encoder stays frozen)
             self.sa2f.requires_grad_(True)
+            self.sa2f_ref = load_sa2f(sa2f_ckpt)[1].requires_grad_(False)   # frozen original, for eye_reg
+        self.register_buffer("eye_gram", eye_region_gram(flame, eye_radius), persistent=False)
         self.renderer = GSRenderer.from_pretrained(renderer, flame)
         if syncnet_ckpt is None:
             warnings.warn("AVSMModule: syncnet_ckpt is None -> no sync loss")
@@ -78,6 +105,8 @@ class AVSMModule(pl.LightningModule):
     def train(self, mode: bool = True):
         super().train(mode)
         self.sa2f.train(mode and self.hparams.finetune_sa2f)    # frozen SA2F stays in eval mode
+        if self.sa2f_ref is not None:
+            self.sa2f_ref.eval()
         return self
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
@@ -96,6 +125,9 @@ class AVSMModule(pl.LightningModule):
         with torch.set_grad_enabled(self.hparams.finetune_sa2f and torch.is_grad_enabled()):
             coarse = self.sa2f(content)
         refined = self.refiner(coarse, content) if self.refiner is not None else coarse
+        if self.sa2f_ref is not None:     # finetune_sa2f: measure corrections against the original SA2F
+            with torch.no_grad():
+                coarse = self.sa2f_ref(content)
         return content, coarse, refined
 
     def window(self, x: torch.Tensor, start: torch.Tensor, offset: int = 0) -> torch.Tensor:
@@ -132,6 +164,12 @@ class AVSMModule(pl.LightningModule):
         loss = self.lambdas["mask_loss"] * mask_loss
         if self.lambdas["delta_reg"] > 0:
             loss = loss + self.lambdas["delta_reg"] * (delta ** 2).mean()
+        d_expr = delta[..., :100]
+        eye_loss = ((d_expr @ self.eye_gram) * d_expr).sum(-1).mean()      # mm^2, all frames
+        out["eye_disp_mm"] = eye_loss.detach().sqrt()                        # logged even when eye_reg = 0
+        if self.lambdas["eye_reg"] > 0:
+            out["eye_loss"] = eye_loss
+            loss = loss + self.lambdas["eye_reg"] * eye_loss
 
         if self.expert is not None:
             score, valid = self.expert(images, batch["mel"])

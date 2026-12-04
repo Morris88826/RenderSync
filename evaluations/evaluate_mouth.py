@@ -282,7 +282,7 @@ def main():
     df = load_results(args, scored)
     summary = summarize(df[df["clip"].isin(clips)])
     summary.to_csv(os.path.join(args.results, "summary.csv"), index=False)
-    print(summary.to_string(index=False, float_format="{:.4f}".format))
+    print(summary.to_string(index=False, float_format="{:.2f}".format))
 
 
 if __name__ == "__main__":

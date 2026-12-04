@@ -313,7 +313,7 @@ def main():
     df = load_results(args, scored)
     summary = summarize(df[df["clip"].isin(clips)], args)
     summary.to_csv(summary_path, index=False)
-    print(summary.to_string(index=False, float_format="{:.4f}".format))
+    print(summary.to_string(index=False, float_format="{:.2f}".format))
 
 
 if __name__ == "__main__":

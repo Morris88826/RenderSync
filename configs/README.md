@@ -32,6 +32,8 @@ Ablations: `no_sync` (λ_sync = 0), `no_mask` (λ_mask = 0), `direct` (no residu
 - Copy each trained SA2F checkpoint to `checkpoints/sa2f_la{0,80,200}.ckpt`; the AVSM configs read it from there.
 - `mask_loss` (λ_mask) is fixed at 700 in `avsm/la*.yaml`, not re-measured for the new SA2F models. (772 gave equal
   gradient to the sync term with the old la200 SA2F; `scripts/avsm_grad_balance.py` in the research repo.)
+- `eye_reg` (λ_eye = 0.1 in `avsm/la*.yaml`) keeps the eye / brow vertices as SA2F made them: without it AVSM
+  moved them ~3.8 mm on average (SA2F itself: ~0.7 mm), distorting the eyes. Logged as `eye_disp_mm` in every run.
 - `avsm/la80` and `avsm/la200` set `data.right_margin_frames` to their SA2F's output delay, so the sync window
   always has motion. AVSM aligns output frame t with GT frame t − delay itself.
 
