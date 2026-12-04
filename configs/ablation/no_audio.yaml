@@ -5,3 +5,5 @@ model:
     avsm_args:
       use_audio: false
       motion_window: 5
+trainer:
+  max_epochs: 25         # ablations: 25 epochs (main avsm/la*.yaml: 50); compare last.ckpt of each run

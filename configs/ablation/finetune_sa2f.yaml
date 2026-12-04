@@ -1,6 +1,8 @@
 # Control: no AVSM. Fine-tune SA2F's motion encoder + decoder directly with the same rendering losses
-# (sync + masked reconstruction), same data / renderer / SyncNet / optimiser / schedule
+# (sync + masked reconstruction + eye_reg), same data / renderer / SyncNet / optimiser / schedule as the other ablations
 model:
   init_args:
     use_refiner: false
     finetune_sa2f: true
+trainer:
+  max_epochs: 25         # ablations: 25 epochs (main avsm/la*.yaml: 50); compare last.ckpt of each run

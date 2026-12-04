@@ -11,7 +11,8 @@ same motion as --offline, see scripts/check_streaming.py). Clips whose video alr
 
 Camera: --camera neutral (default) renders from the front camera, head rotation from the model, as the baselines get
 no GT head pose; --camera gt uses the GT video's tracked camera (<data_dir>/<driving_path>, "transforms"), the old
-"gtrot" setting.
+"gtrot" setting. --gt_eyes also takes the eye pose (gaze, FLAME 406:412) from the GT tracking ("flame_param");
+blinks cannot be taken this way, as FLAME encodes them in the expression together with the mouth.
 
 Timing per clip goes to <output_dir>/metrics.json (same fields as the baselines): proc_time from the audio to the last
 rendered frame (motion + rendering, without writing the video), rtf = proc_time / duration, fps = num_frames / proc_time.
@@ -43,7 +44,8 @@ def default_name(args) -> str:
         if avsm == "last" or avsm.startswith("epoch="):      # logs/RenderSync/<run id>/checkpoints/<best>.ckpt
             avsm = os.path.basename(os.path.dirname(os.path.dirname(args.avsm)))
         name += "+" + avsm
-    return name + ("_gtcam" if args.camera == "gt" else "") + ("_offline" if args.offline else "")
+    return (name + ("_gtcam" if args.camera == "gt" else "") + ("_gteyes" if args.gt_eyes else "")
+            + ("_offline" if args.offline else ""))
 
 
 @torch.no_grad()
@@ -52,14 +54,19 @@ def generate(model: RenderSync, args, audio_path: str, avatar_path: str, driving
     duration = wav.shape[0] / 16000
     model.set_avatar(avatar_path)
     camera = None
-    if args.camera == "gt":
-        transforms = torch.load(driving_path, weights_only=False)["transforms"].float()
+    if args.camera == "gt" or args.gt_eyes:
+        driving = torch.load(driving_path, weights_only=False)
 
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     motion = model.motion_offline(wav) if args.offline else model.motion_streaming(wav)     # [T, 112], 25 fps
-    if args.camera == "gt":     # the motion may be a frame longer than the tracking: repeat its last camera
-        camera = transforms[torch.arange(motion.shape[0]).clamp(max=transforms.shape[0] - 1)]
+    if args.camera == "gt" or args.gt_eyes:     # the motion may be a frame longer than the tracking: repeat its last
+        idx = torch.arange(motion.shape[0]).clamp(max=driving["transforms"].shape[0] - 1)
+    if args.camera == "gt":
+        camera = driving["transforms"].float()[idx]
+    if args.gt_eyes:
+        motion = motion.clone()
+        motion[:, 106:112] = driving["flame_param"].float()[idx, 406:412].to(motion)    # eye pose (gaze) from GT
     frames = model.render(motion, camera)                                                   # uint8 [T, H, W, 3]
     torch.cuda.synchronize()
     proc_time = time.perf_counter() - t0
@@ -75,6 +82,7 @@ def main():
     p.add_argument("--sa2f", default="checkpoints/sa2f_la0.ckpt")
     p.add_argument("--avsm", default=None, help="AVSM (or ablation) checkpoint trained on this SA2F")
     p.add_argument("--camera", choices=["neutral", "gt"], default="neutral")
+    p.add_argument("--gt_eyes", action="store_true", help="eye pose (gaze) from the GT tracking, like --camera gt")
     p.add_argument("--offline", action="store_true", help="whole clip at once instead of 40 ms streaming steps")
     p.add_argument("--data_dir", default=os.path.join(E, "GT"))
     p.add_argument("--metadata", default=os.path.join(E, "metadata.csv"))
@@ -95,6 +103,7 @@ def main():
     metadata = pd.read_csv(args.metadata, dtype={"video_id": str})
     model = RenderSync.load(args.sa2f, avsm_ckpt=args.avsm, device=args.device)
     settings = {"sa2f": args.sa2f, "avsm": args.avsm, "lookahead_ms": model.lookahead_ms, "camera": args.camera,
+                "gt_eyes": args.gt_eyes,
                 "mode": "offline" if args.offline else "streaming"}
     print(f"RenderSync {settings} -> {output_dir}")
 
@@ -107,7 +116,7 @@ def main():
 
         if os.path.exists(output_path) and not args.overwrite:
             continue
-        needed = [audio_path, avatar_path] + ([driving_path] if args.camera == "gt" else [])
+        needed = [audio_path, avatar_path] + ([driving_path] if args.camera == "gt" or args.gt_eyes else [])
         missing = [f for f in needed if not os.path.exists(f)]
         if missing:
             print(f"[{idx + 1}/{len(metadata)}] skip {video_id}: missing {missing}")
