@@ -9,3 +9,4 @@ wandb/
 .vscode/
 /baselines/
 /evaluations/data/
+/website/

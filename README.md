@@ -97,6 +97,8 @@ checkpoints/
 │   ├── syncnet_lrs2_80k.ckpt    lip-sync expert used to train AVSM
 │   ├── s3fd.pth                 S3FD face detector
 │   └── syncnet_v2.model         independent SyncNet for evaluation (LSE-C / LSE-D)
+├── tracker/                     GAGAvatar tracker models, only for new avatars (scripts/track_image.py)
+│   ├── emica/  vgghead/  matting/  face_alignment/
 └── flame/FLAME_with_eye.pt      FLAME model (not included, see below)
 ```
 
@@ -124,7 +126,18 @@ the same motion incrementally. `python scripts/check_streaming.py` verifies that
 
 Avatars are tracked reference photos stored as `.pt` files. `samples/` contains a demo avatar (`elon_musk.pt`) and
 further examples in `samples/images/` (avatars) and `samples/videos/<id>/` (speech with tracked FLAME parameters).
-<!-- TODO: how to create an avatar from your own photo (GAGAvatar tracking) -->
+To make an avatar from your own photo, track it with GAGAvatar's image tracker:
+
+```bash
+python scripts/track_image.py --image photo.jpg        # -> outputs/avatars/photo.pt, photo.png, photo_vis.png
+python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --avatar outputs/avatars/photo.pt --audio samples/audio.wav
+```
+
+Use a sharp, roughly frontal photo with the whole head visible, eyes open and mouth closed, and check the fitted mesh
+in `photo_vis.png`. `--image` also takes a folder; `--no_matting` keeps the background.
+
+To render with the head and eye pose of a tracked video ("+GT pose"), pass its tracking file:
+`python scripts/infer.py ... --pose evaluations/data/GT/driving_params/<id>.pt`.
 
 ### Python API
 
