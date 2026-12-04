@@ -31,6 +31,19 @@ python scripts/infer.py --sa2f checkpoints/sa2f_la200.ckpt --avsm checkpoints/av
     --pose evaluations/data/GT/driving_params/467.pt
 ```
 
+## Multiple views
+
+The motion is explicit FLAME, so the same frames can be rendered from any camera. `scripts/infer_multiview.py` takes
+the same options as `infer.py` and writes the views side by side:
+
+```bash
+python scripts/infer_multiview.py --audio samples/audio.wav --avatar samples/elon_musk.pt           # 5 views
+python scripts/infer_multiview.py ... --views "0,0|0,30|0,-30" --separate                           # + one video per view
+```
+
+A view is `elevation,azimuth` in degrees around the frontal camera (`0,0`): azimuth ±30 shows the two sides of the
+face, elevation +25 looks from below and −25 from above. `--distance` (default 10) moves the camera closer or further.
+
 ## Avatars
 
 An avatar is a tracked reference photo stored as a `.pt` file: the 512×512 head crop (`image`), its FLAME fit

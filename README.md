@@ -95,7 +95,7 @@ API and all options, see [docs/inference.md](docs/inference.md).
 
 | | |
 |---|---|
-| [Inference](docs/inference.md) | command-line options, making avatars, ground-truth pose, streaming Python API |
+| [Inference](docs/inference.md) | command-line options, multi-view rendering, making avatars, ground-truth pose, streaming Python API |
 | [Streaming performance](docs/benchmark.md) | latency and real-time factor benchmark |
 | [Training](docs/training.md) | data, SA2F and AVSM training, ablations; configs in [configs/README.md](configs/README.md) |
 | [Evaluation](docs/evaluation.md) | generating test videos, image and lip-sync metrics, mouth-region metrics |
@@ -105,7 +105,7 @@ API and all options, see [docs/inference.md](docs/inference.md).
 ```
 RenderSync/
 ├── src/rendersync/      models (SA2F, AVSM, renderer wrapper), training modules and the inference API
-├── scripts/             inference, avatar tracking, benchmark and evaluation-video generation
+├── scripts/             inference (single / multi-view), avatar tracking, benchmark and evaluation-video generation
 ├── configs/             training configs (data, SA2F, AVSM, ablations)
 ├── evaluations/         scoring scripts and saved scores
 ├── docs/                detailed documentation
