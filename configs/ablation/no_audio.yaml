@@ -2,7 +2,17 @@
 # which tests whether the gain comes from audio conditioning or just from the extra network
 model:
   init_args:
-    avsm_args:
+    avsm_args:               # the whole block: a config replaces avsm_args, it does not merge it with avsm/la*.yaml
+      motion_dim: 112
+      audio_dim: 512
+      d_model: 256
+      num_heads: 4
+      num_layers: 3
+      dim_feedforward: 1024
+      dropout: 0.1
+      window_tokens: 10
+      tokens_per_frame: 2
+      refine_dims: expr_jaw
       use_audio: false
       motion_window: 5
 trainer:

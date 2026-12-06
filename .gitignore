@@ -1,4 +1,3 @@
-deployment
 __pycache__/
 *.pyc
 /checkpoints/
@@ -10,3 +9,4 @@ wandb/
 /baselines/
 /evaluations/data/
 /website/
+/archive/

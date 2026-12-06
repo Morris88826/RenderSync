@@ -27,6 +27,11 @@ ablation/*.yaml       AVSM ablations, applied on top of the main avsm/la*.yaml
 Ablations: `no_sync` (λ_sync = 0), `no_mask` (λ_mask = 0), `direct` (no residual), `no_audio` (past motion as keys),
 `finetune_sa2f` (no AVSM; SA2F fine-tuned with the same losses).
 
+**Dict arguments are replaced, not merged.** A later `-c` file that sets `lambdas` or `avsm_args` replaces the whole
+block of the earlier one; keys it leaves out fall back to the code defaults (`mask_loss` 1.0, `eye_reg` 0,
+`refine_dims` all), not to `avsm/la*.yaml`. The ablation files therefore repeat the full block with one value
+changed. Check a combination with `python train.py fit -c ... --print_config`.
+
 ## Before step 2
 
 - Copy each trained SA2F checkpoint to `checkpoints/sa2f_la{0,80,200}.ckpt`; the AVSM configs read it from there.

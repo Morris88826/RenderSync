@@ -1,7 +1,17 @@
 # Ablation: non-residual refiner. Predicts the refined FLAME directly instead of m_hat + delta
 model:
   init_args:
-    avsm_args:
+    avsm_args:               # the whole block: a config replaces avsm_args, it does not merge it with avsm/la*.yaml
+      motion_dim: 112
+      audio_dim: 512
+      d_model: 256
+      num_heads: 4
+      num_layers: 3
+      dim_feedforward: 1024
+      dropout: 0.1
+      window_tokens: 10
+      tokens_per_frame: 2
+      refine_dims: expr_jaw
       residual: false
 trainer:
   max_epochs: 25         # ablations: 25 epochs (main avsm/la*.yaml: 50); compare last.ckpt of each run
