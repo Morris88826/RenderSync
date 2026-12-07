@@ -36,4 +36,6 @@ Lightning keeps only the best two checkpoints and `last.ckpt` of a run, so copy 
 - **AVSM** is trained with SA2F, the renderer and the SyncNet expert frozen. Its loss combines the lip-sync loss of the
   expert on rendered frames, a masked reconstruction loss against the ground-truth frames, and an eye-region term that
   keeps the eyes and brows as SA2F predicted them (`eye_reg`; logged as `eye_disp_mm`). See the docstring of
-  `src/rendersync/training/avsm.py`.
+  `src/rendersync/training/avsm.py`. AVSM v2 (`configs/avsm/la200_v2.yaml`) restricts the reconstruction loss to the
+  mouth region, makes the correction unable to move the eyes and penalises a fixed reshape of the face; see
+  [configs/README.md](../configs/README.md#avsm-v2).

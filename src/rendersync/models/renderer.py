@@ -16,7 +16,7 @@ from safetensors.torch import load_file
 from third_party.gagavatar.flame_model import FLAMEModel
 from third_party.gagavatar.gs_generators import ConvGSGenerator, LinearGSGenerator
 from third_party.gagavatar.modules import DINOBase, StyleUNet
-from third_party.gagavatar.utils_renderer import render_gaussian
+from third_party.gagavatar.utils_renderer import build_camera_matrices, render_gaussian
 from third_party.pytorch3d.harmonic_embedding import HarmonicEmbedding
 
 
@@ -86,6 +86,15 @@ class GSRenderer(nn.Module):
             images.append(img[:, :3].clamp(0, 1))
             gaussians.append(gs)
         return torch.stack(images, dim=1), gaussians
+
+    def project(self, points: torch.Tensor, transform: torch.Tensor, size) -> torch.Tensor:
+        """points [B, N, 3] (renderer space, e.g. Gaussian xyz), transform [B, 3, 4] -> pixel (x, y) [B, N, 2] in an
+        image of `size` (H, W), with the camera model of the rasteriser."""
+        _, proj, _ = build_camera_matrices(transform, self.cam_params["focal_x"], self.cam_params["focal_y"])
+        p = torch.cat([points, torch.ones_like(points[..., :1])], dim=-1) @ proj          # row-vector convention
+        ndc = p[..., :2] / p[..., 3:4].clamp(min=1e-6)
+        H, W = size
+        return torch.stack([((ndc[..., 0] + 1) * W - 1) * 0.5, ((ndc[..., 1] + 1) * H - 1) * 0.5], dim=-1)
 
     @torch.no_grad()
     def render_alpha(self, gaussians: list, transform: torch.Tensor, size) -> torch.Tensor:

@@ -3,11 +3,13 @@
     python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --audio samples/audio.wav --avatar samples/elon_musk.pt
     python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt --streaming
     python scripts/infer.py ... --pose evaluations/data/GT/driving_params/467.pt     # head + eye pose from tracking
+    python scripts/infer.py ... --pose evaluations/data/GT/driving_params/467.pt --still   # eye pose only, head kept still
 
 --streaming feeds the audio in 40 ms chunks, as a live system would; the default runs the whole clip at once.
 --pose takes the head pose (camera, "transforms") and eye pose (gaze, FLAME 406:412 of "flame_param") from a tracked
 video, as evaluation.py --camera gt --gt_eyes ("+GT pose"); expression and jaw still come from the audio. Without it
-the avatar is rendered from the neutral front camera. If the tracking is shorter than the audio, its last frame repeats.
+the avatar is rendered from the neutral front camera. --still (with --pose) takes only the eye pose from the tracking and
+keeps the neutral front camera (no head motion). If the tracking is shorter than the audio, its last frame repeats.
 """
 import argparse
 import os
@@ -29,8 +31,13 @@ p.add_argument("--avatar", default="samples/elon_musk.pt")
 p.add_argument("--out", default="outputs/output.mp4")
 p.add_argument("--streaming", action="store_true")
 p.add_argument("--pose", default=None, help="tracking .pt (transforms, flame_param): head + eye pose from it")
+p.add_argument("--still", action="store_true", help="with --pose: eye pose only, keep the neutral front camera")
 args = p.parse_args()
+if args.still and not args.pose:
+    p.error("--still needs --pose")
 
+if args.avsm == "":
+    args.avsm = None
 model = RenderSync.load(args.sa2f, avsm_ckpt=args.avsm)
 model.set_avatar(args.avatar)
 
@@ -39,8 +46,9 @@ motion = model.motion_streaming(wav) if args.streaming else model.motion_offline
 camera = None
 if args.pose:
     driving = torch.load(args.pose, weights_only=False)
-    idx = torch.arange(motion.shape[0]).clamp(max=driving["transforms"].shape[0] - 1)
-    camera = driving["transforms"].float()[idx]                                          # head pose [T, 3, 4]
+    idx = torch.arange(motion.shape[0]).clamp(max=driving["flame_param"].shape[0] - 1)
+    if not args.still:
+        camera = driving["transforms"].float()[idx]                                      # head pose [T, 3, 4]
     motion = motion.clone()
     motion[:, 106:112] = driving["flame_param"].float()[idx, 406:412].to(motion)         # eye pose (gaze)
 frames = model.render(motion, camera)                                                    # uint8 [T, 512, 512, 3]

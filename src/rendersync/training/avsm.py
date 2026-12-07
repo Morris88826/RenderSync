@@ -13,6 +13,20 @@ eyelids and brows, which neither SyncNet (lower half only) nor the pixel loss (s
 constrains. It keeps the upper face as SA2F made it. Expression is linear in FLAME, so the term is exact
 and cheap: d^T G d with G = E_eye^T E_eye / n_eye (100 x 100), d the expression correction.
 
+v2 (configs/avsm/la*_v2.yaml; every switch below is off by default, so v1 configs and checkpoints are unchanged).
+The v1 pixel loss over the whole avatar taught AVSM one fixed reshape of the face (the same expression offset in every
+frame, ~3 mm RMS over the face, ~0.5 mm on the eyelids: 3x their own motion), which narrowed the eyes and widened the
+jaw. The sync loss alone gives an audio-dependent correction with little offset (ablation no_mask).
+    mouth_mask_radius   the pixel loss only counts pixels of the mouth region: the filled outline of the FLAME vertices
+                        within this radius (m) of the lip landmarks, projected with the GT camera of each frame (open
+                        mouth included), edges softened by mouth_mask_dilate px, times the avatar alpha.
+    avsm_args.eye_null  the expression correction is projected off the eye region (models/avsm.py); eye_reg is then 0.
+    lambdas.bias_reg    x mean over face vertices of |mean over the segment's frames of (FLAME(refined) - FLAME(SA2F))|^2
+                        (mm^2). Penalises the part of the correction that is the same in every frame (a reshape), not
+                        the audio-dependent part. v1 la200: ~9 mm^2; no_mask: ~1 mm^2.
+Logged in validation: lid_open_change (relative eyelid opening, refined vs SA2F; v1 la200 ~ -0.11) and bias_mm
+(RMS of the per-segment fixed displacement).
+
 Frames are indexed by output time, as SA2F emits them: with an SA2F output delay d, output frame t describes GT
 frame t - d. AVSM refines frame t from audio up to output time t, so it adds no look-ahead or latency.
 
@@ -30,6 +44,8 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
+import cv2
+import numpy as np
 import pytorch_lightning as pl
 import torch
 from torch.nn import functional as F
@@ -42,20 +58,42 @@ from .sa2f import load_sa2f
 
 EYE_LANDMARKS = list(range(17, 27)) + list(range(36, 48))     # brows + eyes of the 68-point scheme
 FLAME_EYEBALL_START = 3931                                     # vertices 3931: are the eyeballs (eye pose, not expr)
+MOUTH_LANDMARKS = list(range(48, 68))                          # outer + inner lips of the 68-point scheme
+LID_PAIRS = [(37, 41), (38, 40), (43, 47), (44, 46)]           # upper / lower eyelid landmark pairs
+
+
+def _flame_landmark_data(flame_path: str):
+    f = torch.load(flame_path, map_location="cpu", weights_only=False)
+    fm, lm = f["flame_model"], f["lmk_embeddings"]
+    faces = torch.as_tensor(fm["f"]).long()
+    fi = torch.as_tensor(lm["full_lmk_faces_idx"])[0].long()
+    bc = torch.as_tensor(lm["full_lmk_bary_coords"])[0].float()
+    return fm, faces, fi, bc
+
+
+def region_near_landmarks(flame_path: str, landmarks: list, radius: float) -> torch.Tensor:
+    """bool [5023]: template vertices within `radius` (m) of the given 68-point landmarks, eyeballs excluded."""
+    fm, faces, fi, bc = _flame_landmark_data(flame_path)
+    v = torch.as_tensor(fm["v_template"]).float()
+    lmk = (v[faces[fi[landmarks]]] * bc[landmarks, :, None]).sum(1)
+    return (torch.cdist(v, lmk).min(1).values < radius) & (torch.arange(len(v)) < FLAME_EYEBALL_START)
 
 
 def eye_region_gram(flame_path: str, radius: float = 0.015) -> torch.Tensor:
     """G [100, 100] such that d^T G d = mean over eye / brow vertices of the squared displacement (mm^2) that the
     expression offset d produces. Eye region: template vertices within `radius` (m) of the brow / eye landmarks."""
-    f = torch.load(flame_path, map_location="cpu", weights_only=False)
-    fm, lm = f["flame_model"], f["lmk_embeddings"]
-    v, faces = torch.as_tensor(fm["v_template"]).float(), torch.as_tensor(fm["f"]).long()
-    fi = torch.as_tensor(lm["full_lmk_faces_idx"])[0].long()
-    bc = torch.as_tensor(lm["full_lmk_bary_coords"])[0].float()
-    lmk = (v[faces[fi[EYE_LANDMARKS]]] * bc[EYE_LANDMARKS, :, None]).sum(1)
-    region = (torch.cdist(v, lmk).min(1).values < radius) & (torch.arange(len(v)) < FLAME_EYEBALL_START)
+    fm = _flame_landmark_data(flame_path)[0]
+    region = region_near_landmarks(flame_path, EYE_LANDMARKS, radius)
     e = torch.as_tensor(fm["shapedirs"])[region, :, 300:400].float() * 1000.0     # mm per unit of expression
     return torch.einsum("vck,vcl->kl", e, e) / int(region.sum())
+
+
+def eye_null_projector(flame_path: str, radius: float = 0.02, tol: float = 1e-3) -> tuple[torch.Tensor, int]:
+    """P [100, 100]: projector onto the expression directions that (almost) do not move the eye / brow region:
+    eigenvectors of eye_region_gram with eigenvalue < tol x the largest. Returns P and the number of kept directions."""
+    ev, U = torch.linalg.eigh(eye_region_gram(flame_path, radius).double())     # ascending
+    keep = ev < ev.max() * tol
+    return (U[:, keep] @ U[:, keep].T).float(), int(keep.sum())
 
 
 class AVSMModule(pl.LightningModule):
@@ -75,13 +113,18 @@ class AVSMModule(pl.LightningModule):
         finetune_sa2f: bool = False,
         mask_reduction: str = "alpha_mean",     # "alpha_mean": mean over avatar pixels; "mean": over all pixels
         eye_radius: float = 0.015,              # eye / brow region for eye_reg: vertices within this (m) of landmarks
+        eye_null_radius: float = 0.02,          # avsm_args.eye_null: eye / brow region of the projection (m)
+        eye_null_tol: float = 1e-3,             # avsm_args.eye_null: keep directions with eye gain < tol x the largest
+        mouth_mask_radius: float | None = None, # v2: pixel loss on the mouth region only (m); None: whole avatar (v1)
+        mouth_mask_dilate: int = 15,            # px (at the render size): soft edge of the mouth mask
     ):
         super().__init__()
         assert mask_reduction in ("alpha_mean", "mean"), mask_reduction
         assert use_refiner or finetune_sa2f, "nothing to train: set use_refiner and/or finetune_sa2f"
         self.save_hyperparameters()
         self.strict_loading = False             # checkpoints hold only the trained weights
-        self.lambdas = {"sync_loss": 1.0, "mask_loss": 1.0, "delta_reg": 0.0, "eye_reg": 0.0, **(lambdas or {})}
+        self.lambdas = {"sync_loss": 1.0, "mask_loss": 1.0, "delta_reg": 0.0, "eye_reg": 0.0, "bias_reg": 0.0,
+                        **(lambdas or {})}
 
         self.encoder, self.sa2f, self.output_delay = load_sa2f(sa2f_ckpt)
         self.sa2f_ref = None
@@ -96,6 +139,16 @@ class AVSMModule(pl.LightningModule):
         else:
             self.expert = SyncNetExpert(syncnet_ckpt, s3fd, detector_batch_size=detector_batch_size)
         self.refiner = AVSMRefiner(**(avsm_args or {})) if use_refiner else None
+        if self.refiner is not None and self.refiner.eye_null:
+            proj, n_keep = eye_null_projector(flame, eye_null_radius, eye_null_tol)
+            self.refiner.set_eye_projector(proj)
+            print(f"[AVSMModule] eye_null: correcting {n_keep} / 100 expression directions")
+        if mouth_mask_radius is not None:
+            w = region_near_landmarks(flame, MOUTH_LANDMARKS, mouth_mask_radius).float()
+            self.register_buffer("mouth_vertex_weight", w, persistent=False)
+        _, faces, fi, bc = _flame_landmark_data(flame)
+        self.register_buffer("lmk_faces", faces[fi], persistent=False)       # [68, 3] vertex ids
+        self.register_buffer("lmk_bary", bc, persistent=False)               # [68, 3]
         self.trained_prefixes = (("refiner.",) if use_refiner else ()) + (("sa2f.",) if finetune_sa2f else ())
 
         self.val_loss = MeanMetric()
@@ -136,19 +189,64 @@ class AVSMModule(pl.LightningModule):
         assert int(idx.max()) < x.shape[1], "sync window past the end: set data right_margin_frames >= output_delay"
         return x[torch.arange(x.shape[0], device=x.device)[:, None], idx]
 
+    @torch.no_grad()
+    def mouth_weight(self, gaussians: list, camera: torch.Tensor, size) -> torch.Tensor:
+        """[B, 5, 1, H, W] in [0, 1]: the filled outline (convex hull) of the mouth-region FLAME vertices of a render,
+        projected with its camera, edges softened by mouth_mask_dilate px. The hull covers the open mouth too.
+        (Rendering only those vertices' Gaussians does not work: in GAGAvatar most skin comes from the image-plane
+        Gaussians, and the vertex ones are faint outside the lips.)"""
+        H, W = size
+        region = self.mouth_vertex_weight > 0
+        masks = []
+        for t, gs in enumerate(gaussians):
+            px = self.renderer.project(gs["xyz"][:, :region.shape[0]][:, region], camera[:, t], size)   # [B, N, 2]
+            for pts in px.round().int().cpu().numpy():
+                m = np.zeros((H, W), np.float32)
+                cv2.fillConvexPoly(m, cv2.convexHull(pts), 1.0)
+                masks.append(torch.from_numpy(m))
+        w = torch.stack(masks).to(camera.device).view(len(gaussians), -1, 1, H, W).transpose(0, 1)    # [B, T, 1, H, W]
+        k = 2 * self.hparams.mouth_mask_dilate + 1
+        w = F.avg_pool2d(w.flatten(0, 1), k, stride=1, padding=k // 2, count_include_pad=False)     # soft edge
+        return w.unflatten(0, camera.shape[:2]).clamp(0, 1)
+
     def render(self, batch: dict, motion: torch.Tensor, camera: torch.Tensor):
-        """motion [B, 5, 112], camera [B, 5, 3, 4] -> images [B, 5, 3, H, W], alpha [B, 5, 1, H, W]."""
+        """motion [B, 5, 112], camera [B, 5, 3, 4] -> images [B, 5, 3, H, W], alpha [B, 5, 1, H, W], Gaussians."""
         self.renderer.set_avatar(batch["f_image"], {"plane_points": batch["plane_points"], "plane_dirs": batch["plane_dirs"]})
         shape = batch["shape"][:, None].expand(-1, motion.shape[1], -1)
         images, gaussians = self.renderer(torch.cat([shape, motion], dim=-1), camera)
-        return images, self.renderer.render_alpha(gaussians, camera, images.shape[-2:])
+        return images, self.renderer.render_alpha(gaussians, camera, images.shape[-2:]), gaussians
+
+    def vertices(self, batch: dict, motion: torch.Tensor) -> torch.Tensor:
+        """motion [B, F, 112] -> FLAME vertices [B, F, 5023, 3] in mm (renderer FLAME, avatar shape)."""
+        B, Fr = motion.shape[:2]
+        m = motion.reshape(B * Fr, -1)
+        shape = batch["shape"][:, None].expand(-1, Fr, -1).reshape(B * Fr, -1)
+        fl = self.renderer.flame_model
+        v = fl(shape_params=shape, expression_params=m[:, :100], pose_params=m[:, 100:106], eye_pose_params=m[:, 106:])
+        return (v * (1000.0 / fl.scale)).reshape(B, Fr, -1, 3)
+
+    def geometry_terms(self, batch: dict, coarse: torch.Tensor, refined: torch.Tensor) -> dict:
+        """Fixed-reshape penalty (bias_reg) and eyelid opening of the refined vs the SA2F motion."""
+        d = self.output_delay                      # output frames < d describe frames before the segment
+        vc, vr = self.vertices(batch, coarse[:, d:].detach()), self.vertices(batch, refined[:, d:])
+        disp = (vr - vc)[:, :, :FLAME_EYEBALL_START]                       # [B, F, V, 3] mm
+        bias = ((disp.mean(1) ** 2).sum(-1)).mean()                        # mm^2
+        lid = lambda v: torch.stack([(self._lmk(v, a) - self._lmk(v, b)).norm(dim=-1) for a, b in LID_PAIRS]).mean()
+        with torch.no_grad():
+            lid_change = lid(vr) / lid(vc) - 1.0
+        return {"bias_loss": bias, "bias_mm": bias.detach().sqrt(), "lid_open_change": lid_change}
+
+    def _lmk(self, v: torch.Tensor, i: int) -> torch.Tensor:
+        return (v[:, :, self.lmk_faces[i]] * self.lmk_bary[i, :, None]).sum(-2)
 
     # ------------------------------------------------------------------ losses
     def model_step(self, batch: dict, with_coarse_sync: bool = False) -> dict:
         content, coarse, refined = self.motion(batch["audio"])
         start, d = batch["sync_start"], self.output_delay      # GT frame s is output frame s + d
         camera = self.window(batch["gt_transform"], start)
-        images, alpha = self.render(batch, self.window(refined, start, d), camera)
+        images, alpha, gaussians = self.render(batch, self.window(refined, start, d), camera)
+        if self.hparams.mouth_mask_radius is not None:
+            alpha = alpha * self.mouth_weight(gaussians, camera, images.shape[-2:])
 
         gt = batch["gt_frames"]
         if gt.shape[-2:] != images.shape[-2:]:
@@ -170,6 +268,11 @@ class AVSMModule(pl.LightningModule):
         if self.lambdas["eye_reg"] > 0:
             out["eye_loss"] = eye_loss
             loss = loss + self.lambdas["eye_reg"] * eye_loss
+        if self.lambdas["bias_reg"] > 0 or not self.training:      # validation: always logged
+            geo = self.geometry_terms(batch, coarse, refined)
+            out.update(geo)
+            if self.lambdas["bias_reg"] > 0:
+                loss = loss + self.lambdas["bias_reg"] * geo["bias_loss"]
 
         if self.expert is not None:
             score, valid = self.expert(images, batch["mel"])
@@ -180,7 +283,7 @@ class AVSMModule(pl.LightningModule):
             out["sync_valid_frac"] = valid.float().mean()
             if with_coarse_sync:        # sync score of the unrefined SA2F motion, for comparison
                 with torch.no_grad():
-                    c_images, _ = self.render(batch, self.window(coarse, start, d), camera)
+                    c_images, _, _ = self.render(batch, self.window(coarse, start, d), camera)
                     c_score, c_valid = self.expert(c_images, batch["mel"])
                     if c_valid.any():
                         out["sync_score_coarse"] = c_score[c_valid].mean()

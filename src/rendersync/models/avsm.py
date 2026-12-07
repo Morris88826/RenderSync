@@ -20,6 +20,13 @@ refine_dims:
     "expr_jaw" : correct only expression (0:100) and jaw (103:106); head rotation (100:103) and eyes (106:112)
                  pass through from SA2F. The training losses (SyncNet + masked pixels) barely constrain the eyes,
                  so with "all" they drifted to an implausible ~50 deg roll.
+
+eye_null (v2):
+    The expression correction d is projected as d @ P, with P [100, 100] the projector onto the expression directions
+    that (almost) do not move the eye / brow region (rendersync.training.avsm.eye_null_projector). FLAME expression
+    components are global, so without it a mouth correction also moves the eyelids (the v1 checkpoints narrow the
+    eyelid opening by ~11%). P is a buffer saved in the checkpoint: AVSMModule sets it before training, and
+    inference loads it with the weights. False (v1 checkpoints): no projection, nothing extra in the state dict.
 """
 import torch
 import torch.nn as nn
@@ -60,6 +67,7 @@ class AVSMRefiner(nn.Module):
         use_audio: bool = True,
         motion_window: int = 5,         # used when use_audio=False: 5 x 40 ms = 200 ms of past motion
         refine_dims: str = "all",       # "all" | "expr_jaw" (see module docstring)
+        eye_null: bool = False,         # project the expression correction off the eye region (see module docstring)
     ):
         super().__init__()
         self.motion_dim = motion_dim
@@ -88,9 +96,26 @@ class AVSMRefiner(nn.Module):
             mask[106:112] = False
         self.refine_dims = refine_dims
         self.register_buffer("refine_mask", mask, persistent=False)   # not saved: old checkpoints load unchanged
+        self.eye_null = eye_null
+        self._eye_proj_set = False
+        if eye_null:
+            assert motion_dim == 112, "eye_null assumes expr(100) first"
+            self.register_buffer("eye_proj", torch.full((100, 100), float("nan")))   # set_eye_projector / checkpoint
         if residual:
             nn.init.zeros_(self.out.weight)
             nn.init.zeros_(self.out.bias)
+
+    @torch.no_grad()
+    def set_eye_projector(self, proj: torch.Tensor):
+        """proj [100, 100]: projector onto the expression directions that do not move the eye region."""
+        assert self.eye_null, "set_eye_projector needs eye_null=True"
+        self.eye_proj.copy_(proj)
+        self._eye_proj_set = True
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+        if self.eye_null and prefix + "eye_proj" in state_dict:
+            self._eye_proj_set = bool(torch.isfinite(state_dict[prefix + "eye_proj"]).all())
 
     def _audio_windows(self, audio: torch.Tensor, num_frames: int):
         """
@@ -128,4 +153,9 @@ class AVSMRefiner(nn.Module):
             q = layer(q, kv, key_padding_mask=pad)
         out = self.out(q).reshape(B, Fr, self.motion_dim)
         refined = motion + out if self.residual else out
+        if self.eye_null:
+            if not self._eye_proj_set:
+                raise RuntimeError("AVSMRefiner(eye_null=True): eye projector not set (set_eye_projector or a checkpoint)")
+            d_expr = (refined[..., :100] - motion[..., :100]) @ self.eye_proj
+            refined = torch.cat([motion[..., :100] + d_expr, refined[..., 100:]], dim=-1)
         return torch.where(self.refine_mask, refined, motion)   # values outside refine_dims pass through

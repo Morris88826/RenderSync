@@ -1,0 +1,53 @@
+# AVSM v2 on top of the 200 ms SA2F: fixes the eyes of v1 (configs/avsm/la200.yaml).
+#   python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la200_v2.yaml --trainer.logger.name avsm_la200_v2
+# v1 learned one fixed reshape of the whole face from the full-avatar pixel loss (eyelid opening -11%, wider jaw).
+# Changes from v1 (src/rendersync/training/avsm.py docstring):
+#   mouth_mask_radius  pixel loss on the mouth region only
+#   eye_null           the expression correction cannot move the eye / brow region (eye_reg is then 0)
+#   bias_reg           penalises the correction that is the same in every frame of a segment
+# Check in W&B (val/): lid_open_change near 0 (v1 ~ -0.11), bias_mm ~1 or below (v1 ~3), sync_score as v1.
+model:
+  class_path: rendersync.training.AVSMModule
+  init_args:
+    sa2f_ckpt: checkpoints/sa2f_la200.ckpt
+    renderer: checkpoints/renderer
+    flame: checkpoints/flame/FLAME_with_eye.pt
+    syncnet_ckpt: checkpoints/syncnet/syncnet_lrs2_80k.ckpt
+    s3fd: checkpoints/syncnet/s3fd.pth
+    avsm_args:
+      motion_dim: 112
+      audio_dim: 512
+      d_model: 256
+      num_heads: 4
+      num_layers: 3
+      dim_feedforward: 1024
+      dropout: 0.1
+      window_tokens: 10        # 200 ms of PAST audio features ending at each frame (adds no look-ahead)
+      tokens_per_frame: 2
+      refine_dims: expr_jaw    # correct expression + jaw only; head rotation and eyes pass through from SA2F
+      eye_null: true           # v2: expression correction projected off the eye / brow region
+    lambdas:
+      sync_loss: 1.0
+      mask_loss: 700.0         # as v1 (per-pixel mean, now over the mouth region)
+      delta_reg: 0.0
+      eye_reg: 0.0             # v2: not needed, eye_null makes it ~0 (eye_disp_mm still logged)
+      bias_reg: 0.1            # mm^2: v1 la200 behaviour (~9 mm^2) costs ~0.9, no_mask (~1 mm^2) ~0.1
+    learning_rate: 0.0001
+    weight_decay: 0.01
+    detector_batch_size: 32
+    mask_reduction: alpha_mean # masked loss averaged over the (mouth-weighted) avatar pixels
+    eye_null_radius: 0.02
+    eye_null_tol: 0.001
+    mouth_mask_radius: 0.03    # v2: FLAME vertices within 3 cm of the lip landmarks (lips, chin, around the mouth)
+    mouth_mask_dilate: 15      # px at 512: soft edge of the mouth mask
+data:
+  init_args:
+    right_margin_frames: 5   # = SA2F output_delay: the sync window must end 5 frames before the segment end
+trainer:
+  accelerator: gpu
+  devices: "0,1"
+  num_nodes: 1
+  max_epochs: 50
+  strategy: ddp_find_unused_parameters_true
+  inference_mode: false        # the 3DGS rasterizer creates requires_grad tensors even in eval
+  limit_val_batches: 100

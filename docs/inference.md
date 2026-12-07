@@ -19,10 +19,12 @@ python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm
 | `--out` | `outputs/output.mp4` | output video, with the input audio |
 | `--streaming` | off | compute the motion chunk by chunk; gives the same motion as the default whole-clip mode |
 | `--pose` | none | tracking file (`transforms`, `flame_param`) whose head and eye pose replace the predicted ones |
+| `--still` | off | with `--pose`: take only the eye pose; the head stays on the front camera |
 
 By default the avatar is rendered from a fixed frontal camera, and head rotation comes from the model. `--pose` takes
 the per-frame camera (head pose) and the eye pose (gaze, FLAME 406:412) from a tracked video, as the "+GT pose"
-setting of the paper; expression and jaw still come from the audio. If the tracking is shorter than the audio, its
+setting of the paper; expression and jaw still come from the audio. `--still` takes only the eye pose and keeps the
+fixed frontal camera, so the head does not move. If the tracking is shorter than the audio, its
 last frame is repeated.
 
 ```bash
