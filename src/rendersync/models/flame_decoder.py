@@ -39,9 +39,7 @@ class _FlameDecoderState:
     graphed_tr_dec: CUDAGraphed | None
 
 class MimiFlameMotionDecoderModel(FlameDecoderAbsModel[_FlameDecoderState]):
-    """
-    Same style as MimiVocoderModel, but directly predicts FLAME params.
-    """
+    """Predicts FLAME parameters from the audio features."""
     def __init__(
         self,
         decoder: nn.Module,

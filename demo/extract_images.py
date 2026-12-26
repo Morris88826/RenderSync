@@ -1,7 +1,6 @@
 """Extract k evenly spaced frames from a video.
 
-Example:
-    python figures/extract_images.py --video path/to/video.mp4 -k 8 --out_dir figures/frames
+    python demo/extract_images.py --video path/to/video.mp4 -k 8 --out_dir figures/frames
 """
 
 import argparse
@@ -12,7 +11,7 @@ import numpy as np
 
 
 def get_frame_indices(num_frames: int, k: int, include_last: bool = True) -> list[int]:
-    """Return k frame indices spread with equal spacing over [0, num_frames)."""
+    """k evenly spaced frame indices in [0, num_frames)."""
     if k <= 0:
         raise ValueError("k must be positive")
     if k > num_frames:
@@ -20,15 +19,15 @@ def get_frame_indices(num_frames: int, k: int, include_last: bool = True) -> lis
     if k == 1:
         return [0]
     if include_last:
-        # first and last frame included, e.g. 100 frames, k=5 -> 0, 25, 50, 74, 99
+        # 100 frames, k=5 -> 0, 25, 50, 74, 99
         return np.linspace(0, num_frames - 1, k).round().astype(int).tolist()
-    # fixed stride, last frame may be skipped, e.g. 100 frames, k=5 -> 0, 20, 40, 60, 80
+    # 100 frames, k=5 -> 0, 20, 40, 60, 80
     step = num_frames / k
     return [int(i * step) for i in range(k)]
 
 
 def read_frames(video_path: str, indices: list[int]) -> list[np.ndarray]:
-    """Read the frames at the given indices (sequential decode, so it is frame-accurate)."""
+    """Read the frames at the given indices."""
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise IOError(f"Cannot open video: {video_path}")
@@ -57,7 +56,7 @@ def count_frames(video_path: str) -> int:
     if not cap.isOpened():
         raise IOError(f"Cannot open video: {video_path}")
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    if n <= 0:  # metadata missing / unreliable: count by decoding
+    if n <= 0:  # no frame count in the metadata
         n = 0
         while cap.grab():
             n += 1

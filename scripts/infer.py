@@ -1,15 +1,11 @@
-"""Audio + avatar -> talking-head video.
+"""Generate a talking-head video from audio and an avatar.
 
     python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --audio samples/audio.wav --avatar samples/elon_musk.pt
     python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt --streaming
-    python scripts/infer.py ... --pose evaluations/data/GT/driving_params/467.pt     # head + eye pose from tracking
-    python scripts/infer.py ... --pose evaluations/data/GT/driving_params/467.pt --still   # eye pose only, head kept still
+    python scripts/infer.py ... --pose evaluations/data/GT/driving_params/467.pt
 
---streaming feeds the audio in 40 ms chunks, as a live system would; the default runs the whole clip at once.
---pose takes the head pose (camera, "transforms") and eye pose (gaze, FLAME 406:412 of "flame_param") from a tracked
-video, as evaluation.py --camera gt --gt_eyes ("+GT pose"); expression and jaw still come from the audio. Without it
-the avatar is rendered from the neutral front camera. --still (with --pose) takes only the eye pose from the tracking and
-keeps the neutral front camera (no head motion). If the tracking is shorter than the audio, its last frame repeats.
+--pose takes the head and eye pose from a tracked video; add --still to use only the eye pose.
+See docs/inference.md for all options.
 """
 import argparse
 import os
@@ -19,7 +15,7 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
-os.chdir(ROOT)     # checkpoints store paths relative to the repo root
+os.chdir(ROOT)     # checkpoint paths are relative to the repo root
 
 from rendersync.inference import RenderSync, load_audio, write_video  # noqa: E402
 
@@ -50,7 +46,7 @@ if args.pose:
     if not args.still:
         camera = driving["transforms"].float()[idx]                                      # head pose [T, 3, 4]
     motion = motion.clone()
-    motion[:, 106:112] = driving["flame_param"].float()[idx, 406:412].to(motion)         # eye pose (gaze)
+    motion[:, 106:112] = driving["flame_param"].float()[idx, 406:412].to(motion)         # eye pose
 frames = model.render(motion, camera)                                                    # uint8 [T, 512, 512, 3]
 
 os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

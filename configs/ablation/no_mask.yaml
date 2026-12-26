@@ -1,10 +1,10 @@
-# Ablation: sync loss only (no masked reconstruction loss)
+# Ablation: no reconstruction loss
 model:
   init_args:
-    lambdas:                 # the whole block: a config replaces lambdas, it does not merge it with avsm/la*.yaml
+    lambdas:                 # replaces the whole block, dicts are not merged
       sync_loss: 1.0
       mask_loss: 0.0
       delta_reg: 0.0
       eye_reg: 0.1
 trainer:
-  max_epochs: 25         # ablations: 25 epochs (main avsm/la*.yaml: 50); compare last.ckpt of each run
+  max_epochs: 25

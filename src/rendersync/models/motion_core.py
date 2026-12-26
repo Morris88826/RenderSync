@@ -10,10 +10,7 @@ from ..layers.transformer import StreamingTransformer
 from ..layers.cond_ln import CondLNWithFusion
 
 def rot6d_to_matrix(x6: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
-    """
-    Convert 6D rotation representation to 3x3 rotation matrices (Zhou et al., CVPR 2019).
-    x6: (..., 6) -> returns (..., 3, 3)
-    """
+    """6D rotation (..., 6) -> rotation matrix (..., 3, 3) (Zhou et al., CVPR 2019)."""
     a1 = x6[..., 0:3]
     a2 = x6[..., 3:6]
 
@@ -27,10 +24,7 @@ def rot6d_to_matrix(x6: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     return R
 
 def matrix_to_axis_angle(R: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
-    """
-    Convert rotation matrices (..., 3, 3) to axis-angle (..., 3).
-    Uses a stable-ish implementation. Good enough for training/inference.
-    """
+    """Rotation matrix (..., 3, 3) -> axis-angle (..., 3)."""
     # trace = R00 + R11 + R22
     tr = R[..., 0, 0] + R[..., 1, 1] + R[..., 2, 2]
     # clamp for numerical stability
@@ -46,7 +40,7 @@ def matrix_to_axis_angle(R: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     sin_theta = torch.sin(theta).unsqueeze(-1)
     axis = axis / (2.0 * sin_theta + eps)
 
-    # For very small angles, use first-order approx: axis-angle ≈ 0.5 * vee(R - R^T)
+    # small angles: first-order approximation
     small = (theta < 1e-3).unsqueeze(-1)
     aa_small = 0.5 * torch.stack([rx, ry, rz], dim=-1)
     aa = axis * theta.unsqueeze(-1)
@@ -54,10 +48,7 @@ def matrix_to_axis_angle(R: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     return aa
 
 def axis_angle_to_matrix(aa: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
-    """
-    Convert axis-angle (..., 3) to rotation matrices (..., 3, 3).
-    Uses Rodrigues' formula. Safe for near-zero angles.
-    """
+    """Axis-angle (..., 3) -> rotation matrix (..., 3, 3), Rodrigues' formula."""
     theta = aa.norm(dim=-1, keepdim=True)               # (..., 1)
     axis = aa / theta.clamp(min=eps)                    # (..., 3)
 
@@ -82,16 +73,10 @@ def axis_angle_to_matrix(aa: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
 
 
 def compose_rotations(R_prev: torch.Tensor, dR: torch.Tensor) -> torch.Tensor:
-    """
-    Compose rotations: R_t = R_prev @ dR
-    R_prev: (..., 3, 3), dR: (..., 3, 3)
-    """
+    """R_t = R_prev @ dR, both (..., 3, 3)."""
     return R_prev @ dR
 
 
-# ----------------------------
-# Core modules
-# ----------------------------
 
 class StreamingMotionCore(StreamingContainer):
     def __init__(
@@ -195,11 +180,7 @@ class StreamingMotionCore(StreamingContainer):
         return z
 
 class ExpressionJawHead(nn.Module):
-    """
-    Deterministic head for audio-driven components (expression + jaw).
-    Input:  h [B, D, T]
-    Output: y [B, D_expjaw, T]
-    """
+    """Expression + jaw head: h [B, D, T] -> [B, D_expjaw, T]."""
     def __init__(self, d_model: int, out_dim: int):
         super().__init__()
         self.net = nn.Sequential(
@@ -213,8 +194,7 @@ class ExpressionJawHead(nn.Module):
 
 @dataclass
 class _FlameHeadState:
-    # Causal buffer: last (kernel_size - 1) encoder frames from the previous chunk.
-    # Prepended to each new chunk so the stride-2 conv sees the correct history.
+    # last (kernel_size - 1) input frames of the previous chunk
     buffer: torch.Tensor  # [B, C, kernel_size - 1]
 
     def reset(self):
@@ -222,16 +202,9 @@ class _FlameHeadState:
 
 
 class DirectFlameHead(StreamingModule[_FlameHeadState]):
-    """
-    Direct FLAME predictor:
-    Input:
-        emb: [B, C, T50]
-    Output:
-        direct FLAME params at 25 Hz
+    """Audio features [B, C, T50] -> FLAME motion at 25 Hz.
 
-    In streaming mode maintains a 2-frame causal buffer so the stride-2
-    conv produces the correct number of output frames (1 per 2 encoder frames)
-    without reapplying zero-padding at every chunk boundary.
+    In streaming mode, a small causal buffer keeps the history of the stride-2 conv between chunks.
     """
     _KERNEL = 3
     _STRIDE = 2
@@ -283,16 +256,14 @@ class DirectFlameHead(StreamingModule[_FlameHeadState]):
         # emb: [B, C, T50]
         state = self._streaming_state
         if state is None:
-            # Offline: apply full causal padding once and run conv.
+            # offline: causal padding
             emb = F.pad(emb, (self._KERNEL - 1, 0))
             z = self.rate_adaptor(emb)
         else:
-            # Streaming: prepend the causal buffer, run conv, update buffer.
+            # streaming: use the buffer instead of padding
             emb = torch.cat([state.buffer, emb], dim=2)
             z = self.rate_adaptor(emb)           # [B, H, n_out]  (may be 0)
-            # Remaining frames after the last complete conv window become the new buffer.
-            # Never pad — a short buffer just means the next chunk needs more frames
-            # before the next output (correct stride-2 behaviour).
+            # keep the frames not consumed yet
             consumed = z.shape[-1] * self._STRIDE
             state.buffer = emb[:, :, consumed:].detach()
 
@@ -315,8 +286,7 @@ class ResidualPoseHead(nn.Module):
         if init_identity:
             nn.init.zeros_(self.net[-1].weight)
             if self.net[-1].bias is not None:
-                # 6D identity rotation = first two columns of I = [1,0,0, 0,1,0]
-                # so dR = I at init → R_t = R_prev @ I = R_prev (pose_init is preserved)
+                # identity rotation at init
                 with torch.no_grad():
                     self.net[-1].bias.copy_(torch.tensor([1., 0., 0., 0., 1., 0.]))
 
@@ -330,7 +300,7 @@ class ResidualPoseHead(nn.Module):
         self._has_state = torch.tensor(True, device=device)
         if R_init is not None:
             r = R_init.to(device=device, dtype=dtype)
-            if r.dim() == 2:          # [3,3] → [1,3,3]
+            if r.dim() == 2:          # [1, 3, 3]
                 r = r.unsqueeze(0)
             if r.shape[0] != batch_size:
                 r = r.expand(batch_size, -1, -1)
@@ -339,12 +309,7 @@ class ResidualPoseHead(nn.Module):
             self._R_prev = torch.eye(3, device=device, dtype=dtype).unsqueeze(0).repeat(batch_size, 1, 1)
 
     def forward(self, h: torch.Tensor):
-        """
-        h: [B, D, T]
-        Returns:
-            "deltaR": predicted delta rotation matrices [B, T, 3, 3]
-            "R":      accumulated absolute rotation matrices [B, T, 3, 3]
-        """
+        """h [B, D, T] -> per-frame rotations "deltaR" and accumulated rotations "R", both [B, T, 3, 3]."""
         B, _, T = h.shape
         device, dtype = h.device, h.dtype
         if not bool(self._has_state.item()) or self._R_prev.shape[0] != B:

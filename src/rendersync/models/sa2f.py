@@ -1,7 +1,6 @@
-"""SA2F network: audio content features (50 Hz) -> causal motion core -> FLAME motion (25 Hz).
+"""SA2F network: audio features (50 Hz) -> FLAME motion (25 Hz).
 
-Output per frame: 112 values = expression (100) | head rotation (3) | jaw (3) | eyes (6).
-The audio encoder is a separate module (models.audio_encoder): it is frozen and shared by every SA2F.
+Output: expression 100, head rotation 3, jaw 3, eyes 6. The audio encoder is separate (models/audio_encoder.py).
 """
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ class SA2F(nn.Module):
             right_context=mc.get("right_context", 0),
             positional_embedding=mc.get("positional_embedding", "rope"), max_period=mc.get("max_period", 10000),
         )
-        self.decoder = MimiFlameMotionDecoderModel(   # stride-2 conv to 25 Hz + expression / jaw / eye heads
+        self.decoder = MimiFlameMotionDecoderModel(   # 50 -> 25 Hz + output heads
             decoder=DirectFlameHead(input_dim=fl["input_dimension"], expr_dim=fl["d_expr"], jaw_dim=fl["d_jaw"],
                                     eye_dim=fl["d_eye"]),
             frame_rate=fl["frame_rate"], output_frame_rate=fl["output_frame_rate"], causal=fl["causal"],
@@ -31,5 +30,5 @@ class SA2F(nn.Module):
         )
 
     def forward(self, content: torch.Tensor) -> torch.Tensor:
-        """content [B, 512, T50] -> FLAME motion [B, T25, 112]."""
+        """content [B, 512, T50] -> motion [B, T25, 112]."""
         return self.decoder(self.motion_encoder(content))

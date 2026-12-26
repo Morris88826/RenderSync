@@ -1,12 +1,8 @@
-# AVSM on top of the 0 ms SA2F (configs/sa2f/la0.yaml, output_delay 0).
-#   python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la0.yaml --trainer.logger.name avsm_la0
-# Ablations (on the main model's SA2F only), e.g.:
-#   python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la0.yaml -c configs/ablation/no_sync.yaml \
-#       --trainer.logger.name avsm_la0_no_sync
+# AVSM for the 0 ms SA2F
 model:
   class_path: rendersync.training.AVSMModule
   init_args:
-    sa2f_ckpt: checkpoints/sa2f_la0.ckpt   # copy the trained SA2F checkpoint here
+    sa2f_ckpt: checkpoints/sa2f_la0.ckpt
     renderer: checkpoints/renderer
     flame: checkpoints/flame/FLAME_with_eye.pt
     syncnet_ckpt: checkpoints/syncnet/syncnet_lrs2_80k.ckpt
@@ -19,27 +15,26 @@ model:
       num_layers: 3
       dim_feedforward: 1024
       dropout: 0.1
-      window_tokens: 10        # 200 ms of PAST audio features ending at each frame (adds no look-ahead)
+      window_tokens: 10        # 200 ms of past audio
       tokens_per_frame: 2
-      refine_dims: expr_jaw    # correct expression + jaw only; head rotation and eyes pass through from SA2F
+      refine_dims: expr_jaw    # leave head rotation and eyes unchanged
     lambdas:
       sync_loss: 1.0
-      mask_loss: 700.0         # fixed choice (not re-measured for this SA2F). The old la200 SA2F gave 772 for equal
-                               # gradient to the sync term (2026-11-27); 700 is in that range.
+      mask_loss: 700.0
       delta_reg: 0.0
-      eye_reg: 0.1             # keep the eyes / brows as SA2F made them (mm^2; AVSM without it moved them ~3.8 mm)
+      eye_reg: 0.1             # keep eyes and brows close to SA2F
     learning_rate: 0.0001
     weight_decay: 0.01
     detector_batch_size: 32
-    mask_reduction: alpha_mean # masked loss averaged over avatar pixels
+    mask_reduction: alpha_mean # average over avatar pixels
 data:
   init_args:
-    right_margin_frames: 0   # = SA2F output_delay: the sync window must end 0 frames before the segment end
+    right_margin_frames: 0   # SA2F output_delay
 trainer:
   accelerator: gpu
   devices: "0,1"
   num_nodes: 1
   max_epochs: 50
   strategy: ddp_find_unused_parameters_true
-  inference_mode: false        # the 3DGS rasterizer creates requires_grad tensors even in eval
+  inference_mode: false        # the rasterizer needs grad mode in eval
   limit_val_batches: 100

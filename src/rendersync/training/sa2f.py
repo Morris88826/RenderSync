@@ -1,13 +1,9 @@
-"""Stage 1: SA2F training (audio -> FLAME motion, supervised by tracked FLAME).
+"""Stage 1: SA2F training on tracked FLAME motion.
 
-    frozen audio encoder:  audio -> content features (50 Hz)
-    SA2F (trained):        content -> FLAME motion (25 Hz): expression 100 | head rotation 3 | jaw 3 | eyes 6
+The audio encoder is frozen. The network is causal, and look-ahead comes from the output delay: output frame t is
+trained to predict GT frame t - output_delay.
 
-Look-ahead is an output delay: the network is causal, and its output frame t is trained to predict GT frame
-t - output_delay. The motion of a frame is therefore predicted from audio up to output_delay x 40 ms after it, in
-training and in streaming alike (0 = no look-ahead).
-
-Loss = flame_loss x (L1 expression + L1 jaw/pose + L1 eyes) + velocity_loss x L1 of frame-to-frame differences.
+    loss = flame_loss * (L1 expression + L1 pose + L1 eyes) + velocity_loss * L1 of frame differences
 """
 from __future__ import annotations
 
@@ -26,12 +22,12 @@ class SA2FModule(pl.LightningModule):
         audio_encoder: str,                     # checkpoints/audio_encoder
         motioncore_args: dict,
         flame_args: dict,
-        encoder_right_context: int | None = 0,  # future tokens per encoder layer; 0 = no future audio
-        output_delay: int = 0,                  # look-ahead in 40 ms frames
-        lambdas: dict | None = None,            # {"flame_loss": 10.0, "velocity_loss": 10.0}
+        encoder_right_context: int | None = 0,  # 0 = no future audio
+        output_delay: int = 0,                  # look-ahead in frames (40 ms)
+        lambdas: dict | None = None,            # loss weights
         learning_rate: float = 1e-4,
         lr_betas: tuple = (0.8, 0.99),
-        lr_sch_gamma: float = 0.999996,         # ExponentialLR, stepped once per epoch
+        lr_sch_gamma: float = 0.999996,         # ExponentialLR, per epoch
     ):
         super().__init__()
         assert output_delay >= 0
@@ -44,11 +40,11 @@ class SA2FModule(pl.LightningModule):
         self.val_loss_best = MinMetric()
 
     def forward(self, audio: torch.Tensor) -> torch.Tensor:
-        """audio [B, S] -> FLAME motion [B, F, 112], indexed by output time (frame t describes GT frame t - delay)."""
+        """audio [B, S] -> motion [B, F, 112]. Frame t corresponds to GT frame t - delay."""
         return self.sa2f(self.encoder(audio.unsqueeze(1)))
 
     def align(self, pred: torch.Tensor, gt: torch.Tensor):
-        """Output frame t predicts GT frame t - delay: drop the first `delay` outputs and the last `delay` GT frames."""
+        """Align the output with the GT by dropping the first `delay` outputs and last `delay` GT frames."""
         d = self.hparams.output_delay
         return (pred[:, d:], gt[:, :gt.shape[1] - d]) if d > 0 else (pred, gt)
 
@@ -102,7 +98,7 @@ class SA2FModule(pl.LightningModule):
 
 
 def load_sa2f(ckpt_path: str, map_location="cpu"):
-    """Trained SA2F checkpoint -> (audio encoder, SA2F network, output_delay), both frozen. Used by AVSM training."""
+    """Load a trained SA2F: (audio encoder, SA2F, output_delay), both frozen."""
     ckpt = torch.load(ckpt_path, map_location=map_location, weights_only=False)
     hp = ckpt["hyper_parameters"]
     encoder = AudioEncoder.from_pretrained(hp["audio_encoder"], right_context=hp["encoder_right_context"])

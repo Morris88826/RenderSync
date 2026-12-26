@@ -1,14 +1,11 @@
 """AVSM training data.
 
-Clips: <root>/videos/<subject>/<clip>/{audio.wav, driving.pt, GT.mp4}; reference: <root>/images/<subject>/<clip>.pt.
+Clips are in <root>/videos/<subject>/<clip>/{audio.wav, driving.pt, GT.mp4}, reference avatars in
+<root>/images/<subject>/<clip>.pt.
 
-Each item is a 3 s audio segment (context for the frozen SA2F) with its tracked FLAME and camera, plus one random
-5-frame (200 ms) sync window inside it: the GT video frames (masked reconstruction loss) and the SyncNet mel window
-(sync loss).
-
-right_margin_frames: keeps the sync window this many frames before the segment end. Set it to the SA2F's
-output_delay: an SA2F with delay d emits the motion of frame t only d frames later, so the last d frames of a segment
-have no motion.
+Each item is a 3 s audio segment with tracked FLAME and camera, plus a random 5-frame window with GT frames and mel
+for the sync loss. right_margin_frames should equal the SA2F output delay, since the last frames of a segment have no
+predicted motion.
 """
 import os
 import random
@@ -24,11 +21,11 @@ from torch.utils.data import DataLoader, Dataset
 from ..models.syncnet import SYNCNET_T, crop_syncnet_mel, syncnet_melspectrogram
 from .reference import load_reference, reference_path_for
 
-SAMPLES_PER_FRAME = 640      # 16 kHz audio / 25 fps video
+SAMPLES_PER_FRAME = 640      # 16 kHz / 25 fps
 
 
 def read_frames(video_path: str, start: int, num: int) -> np.ndarray | None:
-    """-> [num, H, W, 3] RGB uint8, or None if the video is too short."""
+    """RGB uint8 [num, H, W, 3], or None if the video is too short."""
     cap = cv2.VideoCapture(video_path)
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     frames = []
@@ -48,7 +45,7 @@ class AVSMDataset(Dataset):
         self.sample_rate = sample_rate
         self.segment_size = segment_size
         self.frames_per_segment = segment_size // SAMPLES_PER_FRAME          # 75
-        self.min_left_context = min_left_context_frames                     # audio history for SA2F before the window
+        self.min_left_context = min_left_context_frames                     # audio before the sync window
         self.right_margin = right_margin_frames
         self.max_retries = max_retries
 
@@ -67,15 +64,15 @@ class AVSMDataset(Dataset):
         if n_valid < SYNCNET_T:
             return None
 
-        # SyncNet mel over the whole clip, cropped with absolute frame indices (as SyncNet was trained)
+        # mel of the whole clip, cropped below as in SyncNet training
         mel_full = syncnet_melspectrogram(audio)
 
-        # segment of up to frames_per_segment frames (short clips: zero-padded audio, last frame repeated)
+        # short clips: zero-pad the audio and repeat the last frame
         Fs = self.frames_per_segment
         seg_start = random.randint(0, max(0, n_valid - Fs))
         seg_valid = min(Fs, n_valid - seg_start)
 
-        # sync window [s, s + 5) inside the valid part, with some audio history before it if possible
+        # sync window [s, s + 5)
         hi = seg_valid - SYNCNET_T - self.right_margin
         if hi < 0:
             return None
@@ -96,20 +93,20 @@ class AVSMDataset(Dataset):
         return {
             "audio": torch.from_numpy(seg_audio),                                       # [S]
             "gt_transform": transforms[f_idx],                                          # [F, 3, 4] camera
-            "sync_start": torch.tensor(s_rel, dtype=torch.long),                        # window start in the segment
+            "sync_start": torch.tensor(s_rel, dtype=torch.long),                        # relative to the segment
             "mel": torch.from_numpy(mel).float().unsqueeze(0),                          # [1, 80, 16]
             "gt_frames": torch.from_numpy(frames).permute(0, 3, 1, 2).float() / 255.0,  # [5, 3, H, W]
             "f_image": f_image,                                                         # [3, 518, 518]
             "plane_points": f_planes["plane_points"],                                   # [P, 3]
             "plane_dirs": f_planes["plane_dirs"],                                       # [3]
-            "shape": ref_flame[:300].float(),                                           # avatar identity
+            "shape": ref_flame[:300].float(),       
         }
 
     def __getitem__(self, idx):
         for _ in range(self.max_retries):
             try:
                 item = self._load(idx)
-            except Exception as e:      # corrupted / missing files
+            except Exception as e:      # bad files
                 print(f"[AVSMDataset] failed on {self.audio_paths[idx]}: {e}")
                 item = None
             if item is not None:
@@ -123,7 +120,7 @@ class AVSMDataModule(pl.LightningDataModule):
                  segment_size: int = 48000, sample_rate: int = 16000, min_left_context_frames: int = 10,
                  right_margin_frames: int = 0):
         super().__init__()
-        self.save_hyperparameters(logger=False)     # the CLI logs the full config
+        self.save_hyperparameters(logger=False)
         self.splits = None
 
     def _paths(self, df, split):

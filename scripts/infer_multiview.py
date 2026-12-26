@@ -1,17 +1,11 @@
-"""Audio + avatar -> talking-head video seen from several cameras at once (views side by side).
+"""Render a talking head from several cameras, side by side.
 
     python scripts/infer_multiview.py --audio samples/audio.wav --avatar samples/elon_musk.pt
-    python scripts/infer_multiview.py ... --views "0,0|0,30|0,-30"              # front + two side views
-    python scripts/infer_multiview.py ... --separate                           # also one video per view
+    python scripts/infer_multiview.py ... --views "0,0|0,30|0,-30"
+    python scripts/infer_multiview.py ... --separate      # also save one video per view
 
-The motion is predicted once from the audio (as scripts/infer.py) and rendered from each camera, so every view shows
-the same frame. A view is "elevation,azimuth" in degrees: the camera orbits the head at --distance, starting from the
-frontal camera of infer.py (0,0); azimuth turns it around the vertical axis (+-30: the two sides of the face),
-elevation around the horizontal one (+25: from below, -25: from above). Default views: front, azimuth +-30,
-elevation +-25. Beyond about 45 degrees the single-image avatar has little to show and gets blurry.
-
-Output: <out> with the views left to right in --views order (+ the audio), and with --separate also
-<out stem>_e<elev>_a<azim>.mp4 per view.
+A view is "elevation,azimuth" in degrees, relative to the frontal camera (0,0). Azimuth +-30 shows the sides of the
+face, elevation +25 looks from below and -25 from above. Quality drops beyond about 45 degrees.
 """
 import argparse
 import math
@@ -22,7 +16,7 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
-os.chdir(ROOT)     # checkpoints store paths relative to the repo root
+os.chdir(ROOT)     # checkpoint paths are relative to the repo root
 
 from rendersync.inference import RenderSync, load_audio, write_video  # noqa: E402
 
@@ -30,14 +24,13 @@ DEFAULT_VIEWS = "0,0|0,30|0,-30|25,0|-25,0"
 
 
 def orbit_camera(elev: float, azim: float, distance: float = 10.0) -> torch.Tensor:
-    """Camera [3, 4] rotated by azim (about y) and elev (about x) from the frontal camera, as GAGAvatar's
-    multi-view demo. (0, 0) is rendersync.inference.neutral_camera()."""
+    """Frontal camera [3, 4] rotated by azim (about y) and elev (about x), in degrees."""
     e, a = math.radians(elev), math.radians(azim)
     rot_y = torch.tensor([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
     rot_x = torch.tensor([[1, 0, 0], [0, math.cos(e), -math.sin(e)], [0, math.sin(e), math.cos(e)]])
     cam = torch.zeros(3, 4)
     cam[:, :3] = rot_y @ rot_x
-    cam[0, 0] *= -1.0                       # GAGAvatar's camera convention (flipped x and z)
+    cam[0, 0] *= -1.0                       # GAGAvatar camera convention
     cam[2, 2] *= -1.0
     cam[2, 3] = distance
     return cam
@@ -76,7 +69,7 @@ def main():
         print(f"view elev {elev:g}, azim {azim:g}: {T} frames")
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    write_video(args.out, torch.cat(rendered, dim=2), wav)                                  # views left to right
+    write_video(args.out, torch.cat(rendered, dim=2), wav)                                  # side by side
     print(f"saved {len(views)} views x {T} frames to {args.out}")
     if args.separate:
         stem = os.path.splitext(args.out)[0]

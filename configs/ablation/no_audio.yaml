@@ -1,8 +1,7 @@
-# Ablation: refiner without audio. Same network, keys/values are the past 200 ms of coarse motion,
-# which tests whether the gain comes from audio conditioning or just from the extra network
+# Ablation: attend to past motion instead of audio
 model:
   init_args:
-    avsm_args:               # the whole block: a config replaces avsm_args, it does not merge it with avsm/la*.yaml
+    avsm_args:               # replaces the whole block, dicts are not merged
       motion_dim: 112
       audio_dim: 512
       d_model: 256
@@ -16,4 +15,4 @@ model:
       use_audio: false
       motion_window: 5
 trainer:
-  max_epochs: 25         # ablations: 25 epochs (main avsm/la*.yaml: 50); compare last.ckpt of each run
+  max_epochs: 25

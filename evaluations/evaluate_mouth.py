@@ -1,35 +1,15 @@
-"""Mouth-region evaluation of generated talking-head videos against the GT videos: PSNR, SSIM and LPIPS on mouth
-crops that are aligned per frame, so that differences in head position, scale and in-plane rotation between a method
-and the GT (e.g. a 2D method with its own head motion vs a 3D avatar rendered from the GT camera) do not count as
-mouth error. Whole-frame metrics and lip sync: evaluate_overall.py.
+"""Mouth-region PSNR, SSIM and LPIPS on aligned crops.
 
-    python evaluations/evaluate_mouth.py                                  # every method folder in evaluations/data/
+    python evaluations/evaluate_mouth.py                              # all methods in evaluations/data/
     python evaluations/evaluate_mouth.py --methods ditto sadtalker --max_clips 5
-    python evaluations/evaluate_mouth.py --summary_only                   # rewrite summary.csv from the per-method csv files
-    python evaluations/evaluate_mouth.py --methods ditto --max_clips 1 --save_crops   # look at the crops
+    python evaluations/evaluate_mouth.py --summary_only
+    python evaluations/evaluate_mouth.py --methods ditto --max_clips 1 --save_crops
 
-Same layout as evaluate_overall.py: <root>/GT/videos/<clip>.mp4 and <root>/<method>/<clip>.mp4.
+Each frame is aligned to the clip's median GT landmarks with a similarity transform fitted on the eyes and nose, then
+all videos are cropped with the same box around the mouth. Out-of-plane head rotation is not corrected.
 
-Alignment, per clip
-    1. 68 facial landmarks (face_alignment, 2D FAN, S3FD detector) on every frame of the GT and of the method's video;
-       frames without a face take the landmarks interpolated from their neighbours.
-    2. Reference shape: the median over the clip of the GT landmarks.
-    3. Every frame of every video (GT included) is mapped onto the reference shape by the similarity transform (scale,
-       rotation, translation; least squares, Umeyama) that best fits its eye and nose landmarks (27-47), which do not
-       move with speech, so the mouth opening itself is not normalised away. These landmarks are smoothed over
-       --smooth frames first (FAN jitter would otherwise shake the crop).
-    4. The crop: a square around the mouth of the reference shape (side = --mouth_scale x the reference mouth width),
-       the same for the GT and every method, resampled to --size x --size.
-    Frame i of the method is compared with GT frame i, up to the shorter video. Out-of-plane head rotation (yaw,
-    pitch) cannot be undone by a 2D transform and remains a source of difference.
-
-Metrics: PSNR, SSIM (scikit-image definition, 7x7 window) and LPIPS (AlexNet) per crop, mean per clip, then mean over
-clips; the same functions as evaluate_overall.py.
-
-Results go to evaluations/results/mouth/ (--results): <method>.csv, one row per clip (clips already there are skipped
-on a rerun; delete the file, or rows of it, to re-evaluate), and summary.csv (mean over clips per method, of every
-method scored so far). Landmarks are cached in <root>/.cache/landmarks/ (inside the data folder, which git ignores) and
-recomputed when a video changes, so the GT landmarks are computed once for all methods.
+Scores go to evaluations/results/mouth/. Clips already scored are skipped; delete a method's CSV to re-score it.
+Landmarks are cached in <root>/.cache/landmarks/. See docs/evaluation.md.
 """
 import argparse
 import glob
@@ -38,7 +18,7 @@ import sys
 import time
 import warnings
 
-HERE = os.path.dirname(os.path.abspath(__file__))     # evaluations/
+HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import cv2  # noqa: E402
@@ -51,13 +31,13 @@ from evaluate_overall import psnr, ssim, video_frames  # noqa: E402  (also puts 
 
 METRICS = ["psnr", "ssim", "lpips"]
 COLUMNS = ["method", "clip", "frames", "frames_gt", "frames_compared", "face_frac", "face_frac_gt", *METRICS]
-STABLE = np.arange(27, 48)          # nose (27-35) and eyes (36-47): rigid, do not move with speech
+STABLE = np.arange(27, 48)          # nose and eyes
 MOUTH = np.arange(48, 68)
 
 
-# ---------------------------------------------------------------------------------------------- landmarks
+# landmarks
 class Landmarks:
-    """68 2D landmarks per frame of a video (largest face), cached per video."""
+    """68 face landmarks per frame (largest face), cached per video."""
 
     def __init__(self, device: str, cache_dir: str, batch: int = 16):
         import face_alignment
@@ -66,8 +46,8 @@ class Landmarks:
         self.device, self.cache_dir, self.batch = device, cache_dir, batch
 
     def __call__(self, path: str, key: str) -> tuple[np.ndarray | None, float]:
-        """-> landmarks [T, 68, 2] (x, y in the video's pixels; missing frames interpolated, None if no face at all) and
-        the fraction of frames with a detected face."""
+        """Landmarks [T, 68, 2] in pixels (None if no face) and the fraction of frames with a face.
+        Missing frames are interpolated."""
         cache = os.path.join(self.cache_dir, key + ".npz")
         mtime = os.path.getmtime(path)
         if os.path.exists(cache):
@@ -81,7 +61,7 @@ class Landmarks:
 
     @torch.no_grad()
     def detect(self, path: str) -> np.ndarray:
-        """-> [T, 68, 2], NaN where no face was found."""
+        """[T, 68, 2], NaN where no face was found."""
         out = []
         for frames in video_frames(path, self.batch):
             rgb = torch.from_numpy(frames[..., ::-1].copy()).to(self.device).permute(0, 3, 1, 2).float()
@@ -95,7 +75,7 @@ class Landmarks:
                     continue
                 lm = np.asarray(lm, np.float32).reshape(-1, 68, 2)
                 k = 0
-                if len(lm) > 1 and boxes is not None:   # several faces: the largest
+                if len(lm) > 1 and boxes is not None:   # keep the largest face
                     b = np.asarray(boxes[i])[:len(lm)]
                     k = int(np.argmax((b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])))
                 out.append(lm[k])
@@ -112,9 +92,9 @@ class Landmarks:
         return filled.reshape(lm.shape).astype(np.float64), float(found.mean())
 
 
-# ---------------------------------------------------------------------------------------------- alignment
+# alignment
 def similarity(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
-    """Least-squares similarity transform (Umeyama, no reflection) mapping points src [N, 2] onto dst [N, 2] -> [2, 3]."""
+    """Least-squares similarity transform (Umeyama) from src [N, 2] to dst [N, 2], as [2, 3]."""
     mu_s, mu_d = src.mean(0), dst.mean(0)
     s, d = src - mu_s, dst - mu_d
     U, S, Vt = np.linalg.svd(d.T @ s / len(src))
@@ -126,7 +106,7 @@ def similarity(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
 
 
 def crop_transforms(lm: np.ndarray, ref: np.ndarray, box: tuple[float, float, float], size: int, smooth: int):
-    """Per-frame affine [T, 2, 3]: video pixels -> mouth crop (size x size), through the reference shape."""
+    """Affine [T, 2, 3] from each video frame to the mouth crop."""
     stable = uniform_filter1d(lm[:, STABLE], size=smooth, axis=0, mode="nearest") if smooth > 1 else lm[:, STABLE]
     cx, cy, side = box
     to_crop = np.array([[size / side, 0, size / 2 - cx * size / side],
@@ -140,14 +120,14 @@ def crop_transforms(lm: np.ndarray, ref: np.ndarray, box: tuple[float, float, fl
 
 
 def mouth_box(ref: np.ndarray, scale: float) -> tuple[float, float, float]:
-    """Square around the reference mouth: centre x, centre y, side."""
+    """Square box around the reference mouth: cx, cy, side."""
     m = ref[MOUTH]
     c = (m.min(0) + m.max(0)) / 2
     return float(c[0]), float(c[1]), float(scale * (m[:, 0].max() - m[:, 0].min()))
 
 
 def crops(path: str, T: np.ndarray, n: int, size: int, chunk: int) -> np.ndarray:
-    """The first n frames of the video, warped with T [>= n, 2, 3] -> uint8 RGB [n, size, size, 3]."""
+    """First n frames warped with T, uint8 RGB [n, size, size, 3]."""
     out, t = [], 0
     for frames in video_frames(path, chunk):
         for f in frames:
@@ -160,7 +140,7 @@ def crops(path: str, T: np.ndarray, n: int, size: int, chunk: int) -> np.ndarray
     return np.stack(out)
 
 
-# ---------------------------------------------------------------------------------------------- one clip
+# one clip
 @torch.no_grad()
 def evaluate(method: str, clip: str, pred_path: str, gt_path: str, gt_lm, landmarks: Landmarks, lpips_fn, args) -> dict:
     gt, row = gt_lm
@@ -173,7 +153,7 @@ def evaluate(method: str, clip: str, pred_path: str, gt_path: str, gt_lm, landma
     T_pred = crop_transforms(pred_lm[:n], gt["ref"], gt["box"], args.size, args.smooth)
     gt_crops = gt["crops"][:n]
     pred_crops = crops(pred_path, T_pred, n, args.size, args.chunk)
-    n = min(len(gt_crops), len(pred_crops))     # in case the frame count in the header was off
+    n = min(len(gt_crops), len(pred_crops))
     if args.save_crops:
         d = os.path.join(args.results, "crops", clip)
         os.makedirs(d, exist_ok=True)
@@ -195,7 +175,7 @@ def evaluate(method: str, clip: str, pred_path: str, gt_path: str, gt_lm, landma
 
 
 def prepare_gt(clip: str, gt_path: str, landmarks: Landmarks, args) -> tuple[dict, dict]:
-    """GT landmarks, reference shape, crop box and the GT's own aligned crops (shared by all methods of the clip)."""
+    """GT landmarks, reference shape, crop box and GT crops of a clip."""
     lm, face_frac = landmarks(gt_path, os.path.join("GT", clip))
     row = {"frames_gt": int(cv2.VideoCapture(gt_path).get(cv2.CAP_PROP_FRAME_COUNT)), "face_frac_gt": face_frac}
     if lm is None:
@@ -206,7 +186,7 @@ def prepare_gt(clip: str, gt_path: str, landmarks: Landmarks, args) -> tuple[dic
     return {"lm": lm, "ref": ref, "box": box, "crops": crops(gt_path, T, len(lm), args.size, args.chunk)}, row
 
 
-# ---------------------------------------------------------------------------------------------- main
+# main
 def results_csv(args, method: str) -> str:
     return os.path.join(args.results, method + ".csv")
 
@@ -268,7 +248,7 @@ def main():
                 if clip not in gt_cache:
                     gt_cache = {clip: prepare_gt(clip, gt_path, landmarks, args)}
                 row = evaluate(method, clip, pred_path, gt_path, gt_cache[clip], landmarks, lpips_fn, args)
-            except Exception as e:       # unreadable video: report and go on
+            except Exception as e:       # skip unreadable videos
                 print(f"  skip {method}/{clip}: {type(e).__name__}: {e}")
                 continue
             row = {"method": method, "clip": clip, **row}

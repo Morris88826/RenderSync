@@ -1,4 +1,4 @@
-"""CondLNWithFusion, copied from the training repo (src/components/frame_synthesizer.py). Only built when cond_dim is set."""
+"""Conditional LayerNorm with gated fusion, only used when cond_dim is set."""
 import torch
 from torch import nn
 
@@ -17,7 +17,6 @@ class CondLNWithFusion(nn.Module):
 
     def forward(self, x, cond):
         # x:    (B,256,T), cond: (B,192,T)
-        # print(x.shape, cond.shape)
 
         B, C, T = x.shape
         assert cond.shape[0] == B and cond.shape[2] == T

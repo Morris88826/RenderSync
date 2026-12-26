@@ -1,43 +1,23 @@
-"""Stage 2: AVSM training (renderer-in-the-loop refinement of SA2F motion).
+"""Stage 2: AVSM training through the frozen renderer.
 
-    frozen SA2F    : audio -> content features a (50 Hz), coarse motion m (25 Hz)
-    AVSM (trained) : m_refined = m + g(m, a)        g attends to the 200 ms of PAST audio ending at each frame
-    frozen renderer: images = R(m_refined; reference avatar, GT camera)
-    frozen SyncNet : sync score S(images, audio)
+    m = SA2F(audio)                          frozen
+    m_refined = m + AVSM(m, audio)           trained, uses the past 200 ms of audio
+    images = Renderer(m_refined)             frozen, reference avatar and GT camera
 
-    loss = sync_loss x (1 - S) + mask_loss x mean over avatar pixels of (alpha x (images - GT))^2
-         + eye_reg x mean over eye / brow vertices of |FLAME(refined) - FLAME(SA2F)|^2  (mm^2)
+    loss = sync_loss * (1 - SyncNet(images, audio))
+         + mask_loss * masked MSE to the GT frames
+         + eye_reg   * squared eye / brow vertex displacement from SA2F (mm^2)
+         + bias_reg  * squared mean vertex displacement over the segment (mm^2)
 
-The eye term: FLAME's 100 expression components are global, so a correction made for the mouth also moves the
-eyelids and brows, which neither SyncNet (lower half only) nor the pixel loss (small area, unpredictable blinks)
-constrains. It keeps the upper face as SA2F made it. Expression is linear in FLAME, so the term is exact
-and cheap: d^T G d with G = E_eye^T E_eye / n_eye (100 x 100), d the expression correction.
+FLAME expression is global, so a mouth correction also moves the eyes; eye_reg keeps them close to SA2F.
 
-v2 (configs/avsm/la*_v2.yaml; every switch below is off by default, so v1 configs and checkpoints are unchanged).
-The v1 pixel loss over the whole avatar taught AVSM one fixed reshape of the face (the same expression offset in every
-frame, ~3 mm RMS over the face, ~0.5 mm on the eyelids: 3x their own motion), which narrowed the eyes and widened the
-jaw. The sync loss alone gives an audio-dependent correction with little offset (ablation no_mask).
-    mouth_mask_radius   the pixel loss only counts pixels of the mouth region: the filled outline of the FLAME vertices
-                        within this radius (m) of the lip landmarks, projected with the GT camera of each frame (open
-                        mouth included), edges softened by mouth_mask_dilate px, times the avatar alpha.
-    avsm_args.eye_null  the expression correction is projected off the eye region (models/avsm.py); eye_reg is then 0.
-    lambdas.bias_reg    x mean over face vertices of |mean over the segment's frames of (FLAME(refined) - FLAME(SA2F))|^2
-                        (mm^2). Penalises the part of the correction that is the same in every frame (a reshape), not
-                        the audio-dependent part. v1 la200: ~9 mm^2; no_mask: ~1 mm^2.
-Logged in validation: lid_open_change (relative eyelid opening, refined vs SA2F; v1 la200 ~ -0.11) and bias_mm
-(RMS of the per-segment fixed displacement).
+Experimental options, off by default and not used in the paper:
+    mouth_mask_radius   compute the pixel loss only around the mouth
+    avsm_args.eye_null  project the correction off the eye / brow region (replaces eye_reg)
+    lambdas.bias_reg    penalise a correction that is constant over the segment
 
-Frames are indexed by output time, as SA2F emits them: with an SA2F output delay d, output frame t describes GT
-frame t - d. AVSM refines frame t from audio up to output time t, so it adds no look-ahead or latency.
-
-Checkpoints hold only the trained weights (refiner, or SA2F for finetune_sa2f); the frozen parts are rebuilt from
-the paths in the hyper-parameters.
-
-Ablations (same data, losses, renderer and training loop):
-    lambdas.sync_loss = 0 / lambdas.mask_loss = 0   loss terms
-    avsm_args.residual = False                      predict the motion directly instead of a correction
-    avsm_args.use_audio = False                     attend to past coarse motion instead of audio
-    use_refiner = False, finetune_sa2f = True       control: no AVSM; fine-tune SA2F with the same losses
+With SA2F output delay d, output frame t corresponds to GT frame t - d. Checkpoints only hold the trained weights.
+For the ablations see configs/ablation/.
 """
 from __future__ import annotations
 
@@ -56,10 +36,10 @@ from ..models.renderer import GSRenderer
 from ..models.syncnet import SYNCNET_T, SyncNetExpert
 from .sa2f import load_sa2f
 
-EYE_LANDMARKS = list(range(17, 27)) + list(range(36, 48))     # brows + eyes of the 68-point scheme
-FLAME_EYEBALL_START = 3931                                     # vertices 3931: are the eyeballs (eye pose, not expr)
-MOUTH_LANDMARKS = list(range(48, 68))                          # outer + inner lips of the 68-point scheme
-LID_PAIRS = [(37, 41), (38, 40), (43, 47), (44, 46)]           # upper / lower eyelid landmark pairs
+EYE_LANDMARKS = list(range(17, 27)) + list(range(36, 48))     # brows and eyes
+FLAME_EYEBALL_START = 3931                                     # vertices from here on are the eyeballs
+MOUTH_LANDMARKS = list(range(48, 68))                          # lips
+LID_PAIRS = [(37, 41), (38, 40), (43, 47), (44, 46)]           # upper / lower eyelid
 
 
 def _flame_landmark_data(flame_path: str):
@@ -72,7 +52,7 @@ def _flame_landmark_data(flame_path: str):
 
 
 def region_near_landmarks(flame_path: str, landmarks: list, radius: float) -> torch.Tensor:
-    """bool [5023]: template vertices within `radius` (m) of the given 68-point landmarks, eyeballs excluded."""
+    """Mask [5023] of template vertices within `radius` (m) of the given landmarks, without the eyeballs."""
     fm, faces, fi, bc = _flame_landmark_data(flame_path)
     v = torch.as_tensor(fm["v_template"]).float()
     lmk = (v[faces[fi[landmarks]]] * bc[landmarks, :, None]).sum(1)
@@ -80,17 +60,17 @@ def region_near_landmarks(flame_path: str, landmarks: list, radius: float) -> to
 
 
 def eye_region_gram(flame_path: str, radius: float = 0.015) -> torch.Tensor:
-    """G [100, 100] such that d^T G d = mean over eye / brow vertices of the squared displacement (mm^2) that the
-    expression offset d produces. Eye region: template vertices within `radius` (m) of the brow / eye landmarks."""
+    """G [100, 100] such that d^T G d is the mean squared eye / brow displacement (mm^2) for an expression
+    offset d."""
     fm = _flame_landmark_data(flame_path)[0]
     region = region_near_landmarks(flame_path, EYE_LANDMARKS, radius)
-    e = torch.as_tensor(fm["shapedirs"])[region, :, 300:400].float() * 1000.0     # mm per unit of expression
+    e = torch.as_tensor(fm["shapedirs"])[region, :, 300:400].float() * 1000.0     # mm
     return torch.einsum("vck,vcl->kl", e, e) / int(region.sum())
 
 
 def eye_null_projector(flame_path: str, radius: float = 0.02, tol: float = 1e-3) -> tuple[torch.Tensor, int]:
-    """P [100, 100]: projector onto the expression directions that (almost) do not move the eye / brow region:
-    eigenvectors of eye_region_gram with eigenvalue < tol x the largest. Returns P and the number of kept directions."""
+    """Projector P [100, 100] onto the expression directions that barely move the eye / brow region
+    (eigenvalue of eye_region_gram < tol x the largest), and how many directions are kept."""
     ev, U = torch.linalg.eigh(eye_region_gram(flame_path, radius).double())     # ascending
     keep = ev < ev.max() * tol
     return (U[:, keep] @ U[:, keep].T).float(), int(keep.sum())
@@ -99,24 +79,24 @@ def eye_null_projector(flame_path: str, radius: float = 0.02, tol: float = 1e-3)
 class AVSMModule(pl.LightningModule):
     def __init__(
         self,
-        sa2f_ckpt: str,                         # trained SA2F (Stage 1)
+        sa2f_ckpt: str,                         # trained SA2F
         renderer: str,                          # checkpoints/renderer
         flame: str,                             # checkpoints/flame/FLAME_with_eye.pt
         syncnet_ckpt: str | None,               # None: no sync loss
-        s3fd: str,                              # face detector weights for SyncNet's face crop
+        s3fd: str,                              # face detector for SyncNet
         avsm_args: dict | None = None,          # AVSMRefiner arguments
-        lambdas: dict | None = None,            # {"sync_loss", "mask_loss", "delta_reg", "eye_reg"}
+        lambdas: dict | None = None,            # loss weights
         learning_rate: float = 1e-4,
         weight_decay: float = 1e-2,
         detector_batch_size: int = 32,
         use_refiner: bool = True,
         finetune_sa2f: bool = False,
-        mask_reduction: str = "alpha_mean",     # "alpha_mean": mean over avatar pixels; "mean": over all pixels
-        eye_radius: float = 0.015,              # eye / brow region for eye_reg: vertices within this (m) of landmarks
-        eye_null_radius: float = 0.02,          # avsm_args.eye_null: eye / brow region of the projection (m)
-        eye_null_tol: float = 1e-3,             # avsm_args.eye_null: keep directions with eye gain < tol x the largest
-        mouth_mask_radius: float | None = None, # v2: pixel loss on the mouth region only (m); None: whole avatar (v1)
-        mouth_mask_dilate: int = 15,            # px (at the render size): soft edge of the mouth mask
+        mask_reduction: str = "alpha_mean",     # "alpha_mean" (avatar pixels) or "mean" (all pixels)
+        eye_radius: float = 0.015,              # eye region for eye_reg (m)
+        eye_null_radius: float = 0.02,          # eye region for eye_null (m)
+        eye_null_tol: float = 1e-3,             # see eye_null_projector
+        mouth_mask_radius: float | None = None, # mouth region for the pixel loss (m), None: whole avatar
+        mouth_mask_dilate: int = 15,            # soft edge of the mouth mask (px)
     ):
         super().__init__()
         assert mask_reduction in ("alpha_mean", "mean"), mask_reduction
@@ -128,9 +108,9 @@ class AVSMModule(pl.LightningModule):
 
         self.encoder, self.sa2f, self.output_delay = load_sa2f(sa2f_ckpt)
         self.sa2f_ref = None
-        if finetune_sa2f:      # control run: train SA2F itself (the audio encoder stays frozen)
+        if finetune_sa2f:      # ablation: train SA2F instead of AVSM
             self.sa2f.requires_grad_(True)
-            self.sa2f_ref = load_sa2f(sa2f_ckpt)[1].requires_grad_(False)   # frozen original, for eye_reg
+            self.sa2f_ref = load_sa2f(sa2f_ckpt)[1].requires_grad_(False)   # original SA2F, for eye_reg
         self.register_buffer("eye_gram", eye_region_gram(flame, eye_radius), persistent=False)
         self.renderer = GSRenderer.from_pretrained(renderer, flame)
         if syncnet_ckpt is None:
@@ -154,10 +134,9 @@ class AVSMModule(pl.LightningModule):
         self.val_loss = MeanMetric()
         self.val_loss_best = MinMetric()
 
-    # ------------------------------------------------------------------ setup
     def train(self, mode: bool = True):
         super().train(mode)
-        self.sa2f.train(mode and self.hparams.finetune_sa2f)    # frozen SA2F stays in eval mode
+        self.sa2f.train(mode and self.hparams.finetune_sa2f)    # eval mode when frozen
         if self.sa2f_ref is not None:
             self.sa2f_ref.eval()
         return self
@@ -171,30 +150,28 @@ class AVSMModule(pl.LightningModule):
         return torch.optim.AdamW([p for p in self.parameters() if p.requires_grad],
                                  lr=self.hparams.learning_rate, weight_decay=self.hparams.weight_decay)
 
-    # ------------------------------------------------------------------ motion
     def motion(self, audio: torch.Tensor):
-        """audio [B, S] -> content [B, 512, T50], coarse and refined motion [B, F, 112] (output time)."""
+        """audio [B, S] -> content [B, 512, T50], coarse and refined motion [B, F, 112]."""
         content = self.encoder(audio.unsqueeze(1))
         with torch.set_grad_enabled(self.hparams.finetune_sa2f and torch.is_grad_enabled()):
             coarse = self.sa2f(content)
         refined = self.refiner(coarse, content) if self.refiner is not None else coarse
-        if self.sa2f_ref is not None:     # finetune_sa2f: measure corrections against the original SA2F
+        if self.sa2f_ref is not None:     # compare with the original SA2F
             with torch.no_grad():
                 coarse = self.sa2f_ref(content)
         return content, coarse, refined
 
     def window(self, x: torch.Tensor, start: torch.Tensor, offset: int = 0) -> torch.Tensor:
-        """x [B, F, ...] -> x[b, start[b] + offset : start[b] + offset + 5]."""
+        """Per-sample 5-frame window of x [B, F, ...], from start[b] + offset."""
         idx = start[:, None] + offset + torch.arange(SYNCNET_T, device=x.device)[None]
         assert int(idx.max()) < x.shape[1], "sync window past the end: set data right_margin_frames >= output_delay"
         return x[torch.arange(x.shape[0], device=x.device)[:, None], idx]
 
     @torch.no_grad()
     def mouth_weight(self, gaussians: list, camera: torch.Tensor, size) -> torch.Tensor:
-        """[B, 5, 1, H, W] in [0, 1]: the filled outline (convex hull) of the mouth-region FLAME vertices of a render,
-        projected with its camera, edges softened by mouth_mask_dilate px. The hull covers the open mouth too.
-        (Rendering only those vertices' Gaussians does not work: in GAGAvatar most skin comes from the image-plane
-        Gaussians, and the vertex ones are faint outside the lips.)"""
+        """Soft mask [B, 5, 1, H, W] of the mouth region: convex hull of the projected mouth vertices.
+
+        Rendering only the mouth Gaussians does not work, since most of the skin comes from the image-plane ones."""
         H, W = size
         region = self.mouth_vertex_weight > 0
         masks = []
@@ -217,7 +194,7 @@ class AVSMModule(pl.LightningModule):
         return images, self.renderer.render_alpha(gaussians, camera, images.shape[-2:]), gaussians
 
     def vertices(self, batch: dict, motion: torch.Tensor) -> torch.Tensor:
-        """motion [B, F, 112] -> FLAME vertices [B, F, 5023, 3] in mm (renderer FLAME, avatar shape)."""
+        """motion [B, F, 112] -> FLAME vertices [B, F, 5023, 3] in mm."""
         B, Fr = motion.shape[:2]
         m = motion.reshape(B * Fr, -1)
         shape = batch["shape"][:, None].expand(-1, Fr, -1).reshape(B * Fr, -1)
@@ -226,8 +203,8 @@ class AVSMModule(pl.LightningModule):
         return (v * (1000.0 / fl.scale)).reshape(B, Fr, -1, 3)
 
     def geometry_terms(self, batch: dict, coarse: torch.Tensor, refined: torch.Tensor) -> dict:
-        """Fixed-reshape penalty (bias_reg) and eyelid opening of the refined vs the SA2F motion."""
-        d = self.output_delay                      # output frames < d describe frames before the segment
+        """bias_reg loss and eyelid opening, refined vs SA2F motion."""
+        d = self.output_delay                      # the first d outputs are before the segment
         vc, vr = self.vertices(batch, coarse[:, d:].detach()), self.vertices(batch, refined[:, d:])
         disp = (vr - vc)[:, :, :FLAME_EYEBALL_START]                       # [B, F, V, 3] mm
         bias = ((disp.mean(1) ** 2).sum(-1)).mean()                        # mm^2
@@ -239,10 +216,9 @@ class AVSMModule(pl.LightningModule):
     def _lmk(self, v: torch.Tensor, i: int) -> torch.Tensor:
         return (v[:, :, self.lmk_faces[i]] * self.lmk_bary[i, :, None]).sum(-2)
 
-    # ------------------------------------------------------------------ losses
     def model_step(self, batch: dict, with_coarse_sync: bool = False) -> dict:
         content, coarse, refined = self.motion(batch["audio"])
-        start, d = batch["sync_start"], self.output_delay      # GT frame s is output frame s + d
+        start, d = batch["sync_start"], self.output_delay      # GT frame s = output frame s + d
         camera = self.window(batch["gt_transform"], start)
         images, alpha, gaussians = self.render(batch, self.window(refined, start, d), camera)
         if self.hparams.mouth_mask_radius is not None:
@@ -263,12 +239,12 @@ class AVSMModule(pl.LightningModule):
         if self.lambdas["delta_reg"] > 0:
             loss = loss + self.lambdas["delta_reg"] * (delta ** 2).mean()
         d_expr = delta[..., :100]
-        eye_loss = ((d_expr @ self.eye_gram) * d_expr).sum(-1).mean()      # mm^2, all frames
-        out["eye_disp_mm"] = eye_loss.detach().sqrt()                        # logged even when eye_reg = 0
+        eye_loss = ((d_expr @ self.eye_gram) * d_expr).sum(-1).mean()      # mm^2
+        out["eye_disp_mm"] = eye_loss.detach().sqrt()
         if self.lambdas["eye_reg"] > 0:
             out["eye_loss"] = eye_loss
             loss = loss + self.lambdas["eye_reg"] * eye_loss
-        if self.lambdas["bias_reg"] > 0 or not self.training:      # validation: always logged
+        if self.lambdas["bias_reg"] > 0 or not self.training:      # always log in validation
             geo = self.geometry_terms(batch, coarse, refined)
             out.update(geo)
             if self.lambdas["bias_reg"] > 0:
@@ -281,7 +257,7 @@ class AVSMModule(pl.LightningModule):
                 out["sync_score"] = score[valid].mean()
                 loss = loss + self.lambdas["sync_loss"] * out["sync_loss"]
             out["sync_valid_frac"] = valid.float().mean()
-            if with_coarse_sync:        # sync score of the unrefined SA2F motion, for comparison
+            if with_coarse_sync:        # sync score without AVSM
                 with torch.no_grad():
                     c_images, _, _ = self.render(batch, self.window(coarse, start, d), camera)
                     c_score, c_valid = self.expert(c_images, batch["mel"])

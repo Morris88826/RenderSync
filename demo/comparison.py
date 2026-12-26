@@ -1,10 +1,10 @@
 """Side-by-side comparison video with a label above each panel.
 
-    python demo/comparison.py --videos outputs/sa2f.mp4 outputs/avsm.mp4 outputs/avsm_eye_fix.mp4 \
-        --names "SA2F" "SA2F + AVSM" "AVSM + eye fix" --out outputs/comparison.mp4
+    python demo/comparison.py --videos outputs/sa2f.mp4 outputs/avsm.mp4 \
+        --names "SA2F" "SA2F + AVSM" --out outputs/comparison.mp4
 
-Videos are resized to a common height (that of the first one) and trimmed to the shortest. The audio track is taken
-from the first video (--audio_from picks another one; -1 for no audio). Frame rate is that of the first video.
+Videos are resized to the height of the first one and cut to the shortest. Audio comes from the first video
+(--audio_from to change, -1 for none).
 """
 import argparse
 import os
@@ -16,11 +16,11 @@ import torchvision
 
 
 def label_bar(text: str, width: int, height: int, scale: float) -> np.ndarray:
-    """White text centred on a black bar [height, width, 3] uint8."""
+    """White text on a black bar, [height, width, 3] uint8."""
     bar = np.zeros((height, width, 3), np.uint8)
     font, thick = cv2.FONT_HERSHEY_SIMPLEX, max(1, round(2 * scale))
     (tw, th), _ = cv2.getTextSize(text, font, scale, thick)
-    while tw > width - 10 and scale > 0.3:            # shrink long names to fit the panel
+    while tw > width - 10 and scale > 0.3:            # shrink long names
         scale *= 0.9
         thick = max(1, round(2 * scale))
         (tw, th), _ = cv2.getTextSize(text, font, scale, thick)
@@ -70,7 +70,7 @@ def main():
     for panel in panels[1:]:
         parts += [gap, panel] if args.gap > 0 else [panel]
     grid = np.concatenate(parts, axis=2)
-    grid = grid[:, : grid.shape[1] // 2 * 2, : grid.shape[2] // 2 * 2]       # H.264 needs even sizes
+    grid = grid[:, : grid.shape[1] // 2 * 2, : grid.shape[2] // 2 * 2]       # H.264 needs even size
 
     kw = {}
     if audio is not None:

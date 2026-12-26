@@ -1,7 +1,6 @@
-"""Reference avatar: tracked reference image .pt -> renderer inputs.
+"""Load a tracked reference avatar (.pt) as renderer inputs.
 
-The .pt (from the tracker) holds: image [3, 512, 512] in [0, 1], transform_matrix [3, 4],
-shapecode [300], expcode [100], posecode [6], eyecode [6].
+Keys: image [3, 512, 512] in [0, 1], transform_matrix [3, 4], shapecode [300], expcode [100], posecode [6], eyecode [6].
 """
 import os
 
@@ -15,7 +14,7 @@ PLANE_SIZE = 296         # resolution of the image-plane Gaussians
 
 
 def build_points_planes(plane_size: int, transform: torch.Tensor, focal_length: float = FOCAL_LENGTH) -> dict:
-    """Points of a camera-facing plane through the head centre, one per plane pixel (where the plane Gaussians sit)."""
+    """Points of a camera-facing plane through the head centre, one per pixel."""
     x, y = torch.meshgrid(
         torch.linspace(1, -1, plane_size, dtype=torch.float32),
         torch.linspace(1, -1, plane_size, dtype=torch.float32),
@@ -32,7 +31,7 @@ def build_points_planes(plane_size: int, transform: torch.Tensor, focal_length: 
 
 
 def load_reference(path: str):
-    """-> f_image [3, 518, 518], f_planes {plane_points [P, 3], plane_dirs [3]}, flame [412]."""
+    """Returns f_image [3, 518, 518], f_planes (plane_points [P, 3], plane_dirs [3]) and flame [412]."""
     data = torch.load(path, weights_only=False)
     image = data["image"].clone().detach().float()
     transform = data["transform_matrix"].clone().detach().float()

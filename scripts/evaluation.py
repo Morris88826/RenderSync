@@ -1,22 +1,12 @@
-"""Generate RenderSync videos for the evaluation set (as the baselines' evaluation.py: one video per clip of
-metadata.csv, then score them all with evaluations/evaluate_overall.py and evaluate_mouth.py).
+"""Generate RenderSync videos for the evaluation set.
 
-    python scripts/evaluation.py --sa2f checkpoints/sa2f_la0.ckpt                                  # -> evaluations/data/sa2f_la0
-    python scripts/evaluation.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt # -> evaluations/data/sa2f_la0+avsm_la0
-    python scripts/evaluation.py ... --camera gt                                                    # -> ..._gtcam
+    python scripts/evaluation.py --sa2f checkpoints/sa2f_la0.ckpt
+    python scripts/evaluation.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt
+    python scripts/evaluation.py ... --camera gt --gt_eyes      # +GT pose
 
-Each clip: <data_dir>/<audio_path> drives the tracked avatar <data_dir>/<image_path with .pt> ->
-<output_dir>/<video_id>.mp4 (with the input audio). Motion is computed in streaming mode (40 ms steps, as live; the
-same motion as --offline, see scripts/check_streaming.py). Clips whose video already exists are skipped.
-
-Camera: --camera neutral (default) renders from the front camera, head rotation from the model, as the baselines get
-no GT head pose; --camera gt uses the GT video's tracked camera (<data_dir>/<driving_path>, "transforms"), the old
-"gtrot" setting. --gt_eyes also takes the eye pose (gaze, FLAME 406:412) from the GT tracking ("flame_param");
-blinks cannot be taken this way, as FLAME encodes them in the expression together with the mouth.
-
-Timing per clip goes to <output_dir>/metrics.json (same fields as the baselines): proc_time from the audio to the last
-rendered frame (motion + rendering, without writing the video), rtf = proc_time / duration, fps = num_frames / proc_time.
-For the per-step streaming latency and RTF, use scripts/benchmark.py.
+Writes one video per clip of metadata.csv to evaluations/data/<method>/, and the timing to metrics.json. Existing
+videos are skipped. --camera gt uses the tracked GT camera (head pose) and --gt_eyes the tracked eye pose.
+See docs/evaluation.md.
 """
 import argparse
 import json
@@ -26,7 +16,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
-os.chdir(ROOT)     # checkpoints store paths relative to the repo root
+os.chdir(ROOT)     # checkpoint paths are relative to the repo root
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -41,7 +31,7 @@ def default_name(args) -> str:
     name = os.path.splitext(os.path.basename(args.sa2f))[0]
     if args.avsm:
         avsm = os.path.splitext(os.path.basename(args.avsm))[0]
-        if avsm == "last" or avsm.startswith("epoch="):      # logs/RenderSync/<run id>/checkpoints/<best>.ckpt
+        if avsm == "last" or avsm.startswith("epoch="):      # checkpoint inside a run folder
             avsm = os.path.basename(os.path.dirname(os.path.dirname(args.avsm)))
         name += "+" + avsm
     return (name + ("_gtcam" if args.camera == "gt" else "") + ("_gteyes" if args.gt_eyes else "")
@@ -60,13 +50,13 @@ def generate(model: RenderSync, args, audio_path: str, avatar_path: str, driving
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     motion = model.motion_offline(wav) if args.offline else model.motion_streaming(wav)     # [T, 112], 25 fps
-    if args.camera == "gt" or args.gt_eyes:     # the motion may be a frame longer than the tracking: repeat its last
+    if args.camera == "gt" or args.gt_eyes:     # repeat the last tracked frame if needed
         idx = torch.arange(motion.shape[0]).clamp(max=driving["transforms"].shape[0] - 1)
     if args.camera == "gt":
         camera = driving["transforms"].float()[idx]
     if args.gt_eyes:
         motion = motion.clone()
-        motion[:, 106:112] = driving["flame_param"].float()[idx, 406:412].to(motion)    # eye pose (gaze) from GT
+        motion[:, 106:112] = driving["flame_param"].float()[idx, 406:412].to(motion)    # eye pose
     frames = model.render(motion, camera)                                                   # uint8 [T, H, W, 3]
     torch.cuda.synchronize()
     proc_time = time.perf_counter() - t0
@@ -91,7 +81,7 @@ def main():
     p.add_argument("--device", default="cuda")
     args = p.parse_args()
 
-    torch.set_num_threads(1)        # see README, "Streaming performance"
+    torch.set_num_threads(1)        # see docs/benchmark.md
     output_dir = args.output_dir or os.path.join(E, default_name(args))
     os.makedirs(output_dir, exist_ok=True)
     metrics_path = os.path.join(output_dir, "metrics.json")
@@ -110,7 +100,7 @@ def main():
     for idx, row in metadata.iterrows():
         video_id = row["video_id"]
         audio_path = os.path.join(args.data_dir, row["audio_path"])
-        avatar_path = os.path.splitext(os.path.join(args.data_dir, row["image_path"]))[0] + ".pt"   # tracked avatar
+        avatar_path = os.path.splitext(os.path.join(args.data_dir, row["image_path"]))[0] + ".pt"
         driving_path = os.path.join(args.data_dir, row["driving_path"])
         output_path = os.path.join(output_dir, f"{video_id}.mp4")
 
@@ -123,7 +113,7 @@ def main():
             continue
         try:
             info = generate(model, args, audio_path, avatar_path, driving_path, output_path)
-        except Exception as e:      # one bad clip should not stop the run
+        except Exception as e:      # skip bad clips
             print(f"[{idx + 1}/{len(metadata)}] FAILED {video_id}: {type(e).__name__}: {e}")
             continue
         results[video_id] = {"stem": video_id, **info}

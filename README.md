@@ -1,3 +1,4 @@
+<!-- TODO: add the venue to the title once accepted, e.g. "(Venue 2027)" -->
 # RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion
 
 <!-- TODO: fill in the links, or delete the badges that do not exist yet -->
@@ -10,31 +11,33 @@
 <a href="https://morris88826.github.io/RenderSync/"><img src="https://img.shields.io/badge/Demo%20Page-online-brightgreen"></a>
 <br> -->
 
-Official implementation of **RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven
-Motion**.
+This is the official repository for the paper
 
-<!-- TODO: authors, e.g. [Mu-Ruei Tseng](https://github.com/Morris88826), ... -->
-<!-- TODO: affiliation · venue -->
+"RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion"
 
-<!-- TODO: add the architecture figure -->
+by [Mu-Ruei Tseng](https://github.com/Morris88826), Samir Patro, Xin Li
+
+Texas A&M University, College Station, TX, USA
+
+## Introduction
+
 ![Architecture](figures/thumbnail.png)
 
-## Overview
+Audio-driven face animation has recently benefited from advances in audio-to-motion modeling and photorealistic neural rendering. However, these components are often designed in isolation, making it difficult to construct modular systems that operate under strict streaming constraints. In this work, we present a streaming framework that bridges audio-driven FLAME motion prediction with 3D Gaussian avatar rendering. A causal audio encoder and motion predictor (SA2F) process speech in 40 ms steps, with a configurable look-ahead (0–200 ms) that trades latency for accuracy. To improve lip synchronization, a refinement module (AVSM) predicts residual corrections to the FLAME motion and is trained with supervision from rendered frames. This design keeps motion prediction in an explicit FLAME parameter space while keeping the Gaussian renderer frozen, allowing the same trained motion and refinement modules to be reused across identities without per-subject fine-tuning.
 
-RenderSync is a streaming audio-driven 3D talking-head system. It converts speech into FLAME facial motion in 40 ms
-steps and renders it with a 3D Gaussian head avatar built from a single reference photo.
+For more information, please check out our [Demo Page](https://anonymized0826.github.io/RenderSync/).
 
-- **SA2F** (streaming audio-to-FLAME): a streaming audio encoder and a causal transformer predict FLAME expression,
-  jaw and eye parameters, one frame per 40 ms of audio, with a configurable look-ahead of 0, 80 or 200 ms.
-- **AVSM** (audio-visual synchronization module): a lightweight refiner that corrects the expression and jaw of each
-  frame from the past 200 ms of audio. It is trained through the frozen renderer with a lip-sync expert, and adds no
-  latency.
-- **Renderer**: a GAGAvatar-based 3D Gaussian head, rendering at 512×512.
+## Highlights
+- **Real-time streaming** on a single RTX 4090, with RTF ≤ 0.80 including rendering and 72–272 ms end-to-end latency, depending on the look-ahead ([benchmark](docs/benchmark.md))
+- **Renderer-guided lip sync**: AVSM raises LSE-C from 3.57–4.85 to 8.04–9.02 across the three look-aheads, above Ditto (7.16) and SadTalker (7.83)
+- **One photo per avatar**: new identities need a single reference image and no per-subject fine-tuning
+- **Explicit 3D control**: the motion is FLAME parameters, so the same speech can be rendered from any camera
 
-On a single RTX 4090, RenderSync runs in real time (RTF ≤ 0.80 including rendering) with 72–272 ms end-to-end latency,
-depending on the look-ahead. Videos are on the [demo page](https://anonymized0826.github.io/RenderSync/).
+## Code
 
-## Installation
+The implementation follows the paper: a frozen streaming audio encoder (based on Mimi), a causal transformer that predicts FLAME expression, jaw and eye parameters (SA2F), a lightweight refiner that corrects expression and jaw from the past 200 ms of audio (AVSM), and a frozen GAGAvatar-based 3D Gaussian head renderer at 512×512.
+
+### Installation
 
 Tested with Python 3.12, PyTorch 2.4.1 and CUDA 12.1.
 
@@ -54,7 +57,7 @@ pip install --no-build-isolation ./diff-gaussian-rasterization
 rm -rf ./diff-gaussian-rasterization
 ```
 
-## Pretrained models
+### Pretrained checkpoints
 
 <!-- TODO: upload the checkpoints and check the repo id -->
 ```bash
@@ -65,7 +68,7 @@ hf download Morris88826/RenderSync --local-dir checkpoints
 checkpoints/
 ├── audio_encoder/               streaming audio encoder
 ├── sa2f_la{0,80,200}.ckpt       SA2F with 0 / 80 / 200 ms look-ahead
-├── avsm_la{0,200}.ckpt          AVSM trained on the matching SA2F
+├── avsm_la{0,80,200}.ckpt       AVSM trained on the matching SA2F
 ├── renderer/                    3D Gaussian head renderer
 ├── syncnet/                     lip-sync expert (training) and SyncNet (evaluation)
 ├── tracker/                     only to make new avatars from photos
@@ -76,7 +79,7 @@ checkpoints/
 and place the converted model at `checkpoints/flame/FLAME_with_eye.pt`.
 <!-- TODO: link the conversion script / GAGAvatar instructions for FLAME_with_eye.pt -->
 
-## Quick start
+### Inference
 
 ```bash
 # audio + avatar -> outputs/output.mp4
@@ -88,19 +91,51 @@ python scripts/track_image.py --image photo.jpg                     # -> outputs
 python scripts/infer.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt --avatar outputs/avatars/photo.pt
 ```
 
-Add `--streaming` to feed the audio in 40 ms chunks as a live system would (same result). For the streaming Python
-API and all options, see [docs/inference.md](docs/inference.md).
+Add `--streaming` to feed the audio in 40 ms chunks as a live system would (same result). See [docs/inference.md](docs/inference.md) for all options, multi-view rendering and making avatars.
 
-## Documentation
+Streaming in a few lines:
 
-| | |
-|---|---|
-| [Inference](docs/inference.md) | command-line options, multi-view rendering, making avatars, ground-truth pose, streaming Python API |
-| [Streaming performance](docs/benchmark.md) | latency and real-time factor benchmark |
-| [Training](docs/training.md) | data, SA2F and AVSM training, ablations; configs in [configs/README.md](configs/README.md) |
-| [Evaluation](docs/evaluation.md) | generating test videos, image and lip-sync metrics, mouth-region metrics |
+```python
+import sys; sys.path[:0] = ["src", "."]          # run from the repository root
+import torch
+from rendersync.inference import RenderSync
 
-## Repository structure
+torch.set_num_threads(1)                         # avoids CPU stalls, see docs/benchmark.md
+
+model = RenderSync.load("checkpoints/sa2f_la0.ckpt", avsm_ckpt="checkpoints/avsm_la0.ckpt")
+model.set_avatar("samples/elon_musk.pt")
+
+stream = model.stream()
+for chunk in mic_chunks:                         # 16 kHz mono samples, any chunk size
+    motion = stream.push(chunk)                  # FLAME frames ready so far, [n, 112] at 25 fps
+    if motion.shape[0]:
+        frames = model.render(motion)            # uint8 [n, 512, 512, 3]
+motion = stream.flush()                          # end of speech: remaining frames
+if motion.shape[0]:
+    frames = model.render(motion)
+```
+
+Run `python scripts/benchmark.py` to measure latency and real-time factor on your machine.
+
+### Training
+
+Training clips are listed in `data/metadata.csv`. See [docs/training.md](docs/training.md) for the expected data layout and ablations, and [configs/README.md](configs/README.md) for the configs.
+
+```bash
+# 1. SA2F
+python train.py fit -c configs/data/sa2f.yaml -c configs/sa2f/la0.yaml
+
+# 2. copy the best SA2F checkpoint to checkpoints/sa2f_la0.ckpt, then train AVSM on top of it
+python train.py fit -c configs/data/avsm.yaml -c configs/avsm/la0.yaml
+```
+
+The audio encoder, renderer and SyncNet expert are loaded from `checkpoints/` (see [Pretrained checkpoints](#pretrained-checkpoints)) and kept frozen. Logging uses Weights & Biases.
+
+### Evaluation
+
+See [docs/evaluation.md](docs/evaluation.md) for generating the test videos and computing the image, lip-sync and mouth-region metrics.
+
+### Repository structure
 
 ```
 RenderSync/
@@ -114,6 +149,20 @@ RenderSync/
 └── train.py             training entry point (PyTorch Lightning CLI)
 ```
 
+## Citation
+
+If you find this work useful, please cite:
+
+<!-- TODO: replace with the final BibTeX entry -->
+```bibtex
+@inproceedings{rendersync,
+  title     = {RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
+  author    = {Mu-Ruei Tseng and Samir Patro and Xin Li},
+  booktitle = {TODO},
+  year      = {TODO}
+}
+```
+
 ## License
 
 <!-- TODO: choose a license for RenderSync's code and weights and add a LICENSE file -->
@@ -124,20 +173,6 @@ Third-party code in `third_party/` keeps its original license and file-level not
 S3FD face detector (BSD-3-Clause), syncnet_python (MIT), and the SyncNet / Wav2Lip training code (non-commercial
 research use). The audio encoder builds on Kyutai's Mimi (MIT). The FLAME model is subject to the
 [FLAME license](https://flame.is.tue.mpg.de) and is for non-commercial research use only.
-
-## Citation
-
-If you find this work useful, please cite:
-
-<!-- TODO: replace with the final BibTeX entry -->
-```bibtex
-@inproceedings{rendersync,
-  title     = {RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
-  author    = {TODO},
-  booktitle = {TODO},
-  year      = {TODO}
-}
-```
 
 ## Acknowledgements
 

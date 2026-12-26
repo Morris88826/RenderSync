@@ -1,27 +1,14 @@
-"""Streaming speed: setup time, per-step compute time, real-time factor (RTF) and latency (first frame and steady state).
+"""Streaming benchmark: setup time, per-step compute, RTF and latency.
 
-    python scripts/benchmark.py                                            # the three SA2F models (+ AVSM timing)
+    python scripts/benchmark.py
     python scripts/benchmark.py --sa2f checkpoints/sa2f_la0.ckpt --avsm checkpoints/avsm_la0.ckpt
 
-Streams the clip in 40 ms steps and renders each frame as it comes out, like a live system. Each stage is timed with
-CUDA synchronisation. Reported per model:
-  - setup (one-time, before any audio): model loading; renderer loading + avatar encoding; avatar encoding alone
-    (switching avatars). The first model of a run also pays the process-wide CUDA / cuDNN initialisation, in its
-    setup and cold stream: benchmark one model per run (--sa2f X) for its true cold numbers.
-  - cold stream: the first stream right after setup, with no warm-up (CUDA kernels, cuDNN autotuning and the memory
-    allocator are initialised on the fly): compute of its first steps and its first-frame latency
-  - per-step time of each stage on a warm stream (p50 / p95 / max): encoder, SA2F, AVSM, renderer
-  - RTF = processing time / audio duration (< 1 is faster than real time), motion only and with rendering
-  - latency, from a real-time replay of the measured step times: step k can start when its audio has arrived
-    ((k + 1) x 40 ms) and the previous step is done; frame i is shown when step i + delay finishes. Latency of frame i
-    = that time - i x 40 ms (the start of the frame's audio), so it includes the 40 ms chunk, the look-ahead
-    (delay x 40 ms), the compute (audio encoder, SA2F, AVSM, rendering) and any queueing behind a slow step.
-    First-frame latency is frame 0's; steady state is the p50 / p95 over all frames. If the step time exceeds
-    40 ms on average (RTF > 1), frames queue up and the latency grows over the clip. The closed-form bound
-    40 ms + look-ahead + p95 step compute is printed too.
-Not included: audio capture / playback buffers of the sound device, video encoding and display, network transport.
-Without --avsm, AVSM is timed with untrained weights of the paper architecture (speed does not depend on the weights).
-Run on an idle GPU for paper numbers: the GPU and its utilisation are printed first.
+The clip is streamed in 40 ms steps and every frame is rendered. Latency is measured from the start of a frame's
+audio to its rendered output (40 ms chunk + look-ahead + compute), by replaying the measured step times in real
+time. Audio I/O, video encoding and display are not included.
+
+Without --avsm, AVSM is timed with random weights. Run one model at a time for cold-start numbers.
+See docs/benchmark.md.
 """
 import argparse
 import os
@@ -60,7 +47,7 @@ def sync_time():
 
 
 class StageTimer:
-    """Times every forward call of a module (CUDA-synchronised) via hooks."""
+    """Times each forward call of a module."""
 
     def __init__(self, module):
         self.times, self._t0 = [], None
@@ -84,18 +71,18 @@ duration = wav.shape[0] / 16000
 print(f"audio: {args.audio}, {duration:.2f} s\n")
 
 def realtime_latency(step_ms: list[float], delay: int) -> np.ndarray:
-    """Replays measured step times in real time -> latency (ms) of each output frame (see the docstring)."""
+    """Step times (ms) -> latency (ms) of each output frame, replayed in real time."""
     step = 1000 / FPS
     finish, lat = 0.0, []
     for k, c in enumerate(step_ms):
-        finish = max((k + 1) * step, finish) + c        # waits for its 40 ms of audio and for the previous step
+        finish = max((k + 1) * step, finish) + c        # wait for the audio and the previous step
         if k >= delay:
             lat.append(finish - (k - delay) * step)
     return np.asarray(lat)
 
 
 def run_stream(model, n_steps: int, render: bool) -> list[float]:
-    """A fresh stream: push 40 ms, render the frame that comes out. -> compute time (ms) of each step."""
+    """Run a new stream and return the compute time (ms) of each step."""
     out = []
     stream = model.stream()
     for i in range(n_steps):
@@ -109,27 +96,27 @@ def run_stream(model, n_steps: int, render: bool) -> list[float]:
 
 
 for ckpt in args.sa2f:
-    # ---- setup (one-time)
+    # setup
     t0 = sync_time()
     model = RenderSync.load(ckpt, avsm_ckpt=args.avsm)
     t_load = sync_time() - t0
     note = ""
-    if model.refiner is None:     # timing only: the paper AVSM architecture with untrained weights
+    if model.refiner is None:     # random weights, timing only
         avsm_args = yaml.safe_load(open("configs/avsm/la0.yaml"))["model"]["init_args"]["avsm_args"]
         model.refiner = AVSMRefiner(**avsm_args).to(model.device).eval()
         note = " (AVSM untrained, timing only)"
     render = not args.no_render
     if render:
         t0 = sync_time()
-        model.set_avatar(args.avatar)          # loads the renderer, then encodes the avatar
+        model.set_avatar(args.avatar)          # renderer + avatar
         t_avatar_first = sync_time() - t0
         t0 = sync_time()
-        model.set_avatar(args.avatar)          # avatar encoding alone
+        model.set_avatar(args.avatar)          # avatar only
         t_avatar = sync_time() - t0
     n_steps = -(-wav.shape[0] // STEP)
     d = model.delay
 
-    # ---- cold stream: right after setup, no warm-up
+    # cold stream
     cold = run_stream(model, min(n_steps, d + 25), render)
     cold_first = realtime_latency(cold, d)[0]
 
@@ -137,12 +124,12 @@ for ckpt in args.sa2f:
     if render:
         timers["render"] = StageTimer(model.renderer)
 
-    # ---- warm-up: a short stream (CUDA kernels, cuDNN autotuning, allocator)
+    # warm-up
     run_stream(model, args.warmup_steps, render)
     for t in timers.values():
         t.times.clear()
 
-    # ---- measured run on a warm stream: motion and total time per step, total time for RTF
+    # warm stream
     step_motion, step_total = [], []
     stream = model.stream()
     t_start = sync_time()
@@ -155,7 +142,7 @@ for ckpt in args.sa2f:
         t2 = sync_time()
         step_motion.append((t1 - t0) * 1000)
         step_total.append((t2 - t0) * 1000)
-    frames = stream.flush()                   # the last `delay` frames
+    frames = stream.flush()                   # last `delay` frames
     if render and frames.shape[0]:
         model.render(frames)
     total = sync_time() - t_start

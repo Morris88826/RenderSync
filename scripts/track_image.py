@@ -1,22 +1,15 @@
-"""Photo -> avatar: track a reference image with GAGAvatar's image tracker and save it as an avatar .pt.
+"""Make an avatar from a photo with GAGAvatar's image tracker.
 
-    python scripts/track_image.py --image photo.jpg                       # -> outputs/avatars/photo.{pt,png}, photo_vis.png
-    python scripts/track_image.py --image photos/ --out_dir samples/images     # every .jpg / .png in a folder
-    python scripts/infer.py --avatar outputs/avatars/photo.pt --audio samples/audio.wav ...
+    python scripts/track_image.py --image photo.jpg                            # -> outputs/avatars/
+    python scripts/track_image.py --image photos/ --out_dir samples/images     # all .jpg / .png in a folder
 
-The tracker detects the head, crops it to 512 x 512, removes the background (matting; --no_matting keeps it) and
-fits FLAME (shape, expression, jaw / head pose, eye pose) and the camera. Saved per image:
-    <name>.pt       bbox, shapecode [300], expcode [100], posecode [6], eyecode [6], transform_matrix [3, 4],
-                    image [3, 512, 512] in [0, 1], vis_image: the avatar file scripts/infer.py --avatar reads
-    <name>.png      the cropped, matted image the avatar is built from
-    <name>_vis.png  the fitted FLAME mesh over it: check the fit before using the avatar
+Saves for each image:
+    <name>.pt       avatar for scripts/infer.py --avatar (image, FLAME parameters, camera)
+    <name>.png      cropped and matted image
+    <name>_vis.png  fitted FLAME mesh, to check the tracking
 
-Use a sharp, roughly frontal photo with the whole head visible, eyes open and mouth closed: the avatar keeps this
-appearance, and the motion is applied on top of it.
-
-Needs checkpoints/tracker/ (emica, vgghead, matting, face_alignment) and checkpoints/flame/FLAME_with_eye.pt; the
-matting network also loads facebook/mask2former-swin-tiny-coco-instance from the Hugging Face cache (downloaded on
-first use). Tracker code: third_party/gagavatar_track (GAGAvatar_track, CC BY-NC 4.0).
+Works best with a sharp, frontal photo with eyes open and mouth closed. Needs checkpoints/tracker/ and
+checkpoints/flame/FLAME_with_eye.pt.
 """
 import argparse
 import os
@@ -36,8 +29,7 @@ IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 
 
 def install_fan_weights():
-    """face_alignment loads its detector / landmark models from the torch hub cache; seed it from
-    checkpoints/tracker/face_alignment so nothing is downloaded."""
+    """Copy the face_alignment weights to the torch hub cache so they are not downloaded."""
     src = os.path.join(ROOT, "checkpoints", "tracker", "face_alignment")
     dst = os.path.join(torch.hub.get_dir(), "checkpoints")
     if not os.path.isdir(src):
@@ -64,7 +56,7 @@ def main():
 
     warnings.filterwarnings("ignore")
     install_fan_weights()
-    from engines import CoreEngine          # GAGAvatar_track (imported late: it loads heavy dependencies)
+    from engines import CoreEngine          # slow import
     tracker = CoreEngine(focal_length=12.0, device="cuda")
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -74,7 +66,7 @@ def main():
         image = torchvision.io.read_image(path, mode=torchvision.io.ImageReadMode.RGB).float().cuda()   # [3, H, W] 0-255
         try:
             result = tracker.track_image([image], [name], if_matting=not args.no_matting)
-        except Exception as e:      # the tracker raises when it finds no head in the image
+        except Exception as e:      # no head found
             result, why = None, f"{type(e).__name__}: {e}"
         else:
             why = "no head found"

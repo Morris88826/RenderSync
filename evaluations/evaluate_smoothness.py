@@ -1,32 +1,23 @@
-"""Motion smoothness (jitter) of the predicted FLAME jaw pose, relative to the GT tracking.
+"""Jitter of the predicted jaw motion, relative to the GT tracking.
 
-    python evaluations/evaluate_smoothness.py                                   # the six look-ahead settings (0 / 80 / 200 ms, +- AVSM)
+    python evaluations/evaluate_smoothness.py
     python evaluations/evaluate_smoothness.py --models checkpoints/sa2f_la200.ckpt+checkpoints/avsm_la200.ckpt
     python evaluations/evaluate_smoothness.py --compare sa2f_la80+avsm_la80 sa2f_la200+avsm_la200
 
-Per clip of metadata.csv, the motion is predicted from the clip's GT audio (RenderSync.motion_offline, the same motion
-as streaming) and compared with the GT tracked FLAME (<data_dir>/<driving_path>, "flame_param"), cut to the shorter
-of the two. Measured on the motion, before rendering: the renderer is deterministic given the motion.
+jitter = mean |x[t+1] - 2 x[t] + x[t-1]| of the predicted jaw pose, divided by the same value for the GT.
+1 is as smooth as the GT, above 1 is jerkier and below 1 is smoother.
 
-Metric
-    jitter      mean |x[t+1] - 2 x[t] + x[t-1]| (second-order difference, over frames and the 3 jaw-pose values,
-                FLAME 403:406) of the prediction / the same for the GT tracking of the clip; mean over clips.
-                1 = as smooth as the GT tracking, > 1 jerkier, < 1 smoother (over-smoothed). The jaw is the main
-                speech motion; the model predicts no head rotation (FLAME 400:403 stay ~0, as in the GT tracking).
-
-Results go to evaluations/results/smoothness/ (--results): <method>.csv, one row per clip, and summary.csv (mean per
-method of every method scored so far). Method names follow scripts/evaluation.py (e.g. sa2f_la200+avsm_la200).
-Clips already scored are skipped; delete a method's CSV to re-score it. --compare A B prints a paired Wilcoxon test
-of B against A on their common clips.
+Scores go to evaluations/results/smoothness/. Clips already scored are skipped; delete a method's CSV to re-score it.
+--compare A B runs a paired Wilcoxon test on the common clips.
 """
 import argparse
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))     # evaluations/
+HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
-os.chdir(ROOT)     # checkpoints store paths relative to the repo root
+os.chdir(ROOT)     # checkpoint paths are relative to the repo root
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -35,7 +26,7 @@ from scipy.stats import wilcoxon  # noqa: E402
 
 from rendersync.inference import RenderSync, load_audio  # noqa: E402
 
-JAW = slice(403 - 300, 406 - 300)       # jaw pose inside the motion [T, 112] = FLAME 300:412
+JAW = slice(403 - 300, 406 - 300)       # jaw pose, motion is FLAME 300:412
 DEFAULT_MODELS = [f"checkpoints/sa2f_la{la}.ckpt" + (f"+checkpoints/avsm_la{la}.ckpt" if avsm else "")
                   for la in (0, 80, 200) for avsm in (False, True)]
 
@@ -89,7 +80,7 @@ def main():
         score_method(spec, meta, gt, args)
         print("scored", method_name(spec), flush=True)
 
-    # summary of every method scored so far, over the clips of the metadata
+    # summary over all methods scored so far
     files = sorted(f for f in os.listdir(args.results) if f.endswith(".csv") and f != "summary.csv")
     df = pd.concat([pd.read_csv(os.path.join(args.results, f), dtype={"clip": str}) for f in files])
     df = df[df["clip"].isin(meta["video_id"])]
