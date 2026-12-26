@@ -331,7 +331,6 @@ const perf = [
   { method: "Ours (LA 200)", la: "200", compute: "31.8", total: "272", rtfMotion: "0.42", rtfRender: "0.80", ours: true },
 ];
 
-// TODO: update with the final venue and year
 const bibtex = `@inproceedings{rendersync,
   title     = {RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
   author    = {Mu-Ruei Tseng and Samir Patro and Xin Li},

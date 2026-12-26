@@ -59,25 +59,49 @@ rm -rf ./diff-gaussian-rasterization
 
 ### Pretrained checkpoints
 
-<!-- TODO: upload the checkpoints and check the repo id -->
+<!-- TODO: upload the checkpoints -->
 ```bash
 hf download Morris88826/RenderSync --local-dir checkpoints
 ```
 
 ```
 checkpoints/
-├── audio_encoder/               streaming audio encoder
-├── sa2f_la{0,80,200}.ckpt       SA2F with 0 / 80 / 200 ms look-ahead
-├── avsm_la{0,80,200}.ckpt       AVSM trained on the matching SA2F
-├── renderer/                    3D Gaussian head renderer
-├── syncnet/                     lip-sync expert (training) and SyncNet (evaluation)
-├── tracker/                     only to make new avatars from photos
-└── flame/FLAME_with_eye.pt      FLAME model (not included, see below)
+├── audio_encoder/                    streaming audio encoder
+├── sa2f_la{0,80,200}.ckpt            SA2F with 0 / 80 / 200 ms look-ahead
+├── avsm_la{0,80,200}.ckpt            AVSM trained on the matching SA2F
+└── renderer/                         3D Gaussian head renderer
 ```
 
-**FLAME.** The FLAME model cannot be redistributed. Register at [flame.is.tue.mpg.de](https://flame.is.tue.mpg.de)
-and place the converted model at `checkpoints/flame/FLAME_with_eye.pt`.
-<!-- TODO: link the conversion script / GAGAvatar instructions for FLAME_with_eye.pt -->
+The following files are not included.
+
+**FLAME** (needed for rendering). Register and accept the license at [flame.is.tue.mpg.de](https://flame.is.tue.mpg.de),
+then get the converted model from GAGAvatar:
+
+```bash
+mkdir -p checkpoints/flame
+wget https://huggingface.co/xg-chu/GAGAvatar/resolve/main/assets/FLAME_with_eye.pt -P checkpoints/flame
+```
+
+**Tracker** (only to make avatars from your own photos):
+
+```bash
+mkdir -p checkpoints/tracker/face_alignment
+wget https://huggingface.co/xg-chu/GAGAvatar_track/resolve/main/track_resources.tar
+tar -xf track_resources.tar -C checkpoints/tracker emica matting vgghead && rm track_resources.tar
+wget https://www.adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth -P checkpoints/tracker/face_alignment
+wget https://www.adrianbulat.com/downloads/python-fan/2DFAN4-cd938726ad.zip -P checkpoints/tracker/face_alignment
+```
+
+**Face detector and SyncNet** (only for AVSM training and evaluation):
+
+```bash
+mkdir -p checkpoints/syncnet
+wget https://www.adrianbulat.com/downloads/python-fan/s3fd-619a316812.pth -O checkpoints/syncnet/s3fd.pth
+wget http://www.robots.ox.ac.uk/~vgg/software/lipsync/data/syncnet_v2.model -P checkpoints/syncnet
+```
+
+AVSM training also needs a lip-sync expert at `checkpoints/syncnet/syncnet_lrs2_80k.ckpt`. Ours is a
+Wav2Lip-style SyncNet trained on LRS2; the weights are not released.
 
 ### Inference
 
@@ -153,7 +177,6 @@ RenderSync/
 
 If you find this work useful, please cite:
 
-<!-- TODO: replace with the final BibTeX entry -->
 ```bibtex
 @inproceedings{rendersync,
   title     = {RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
@@ -165,8 +188,8 @@ If you find this work useful, please cite:
 
 ## License
 
-<!-- TODO: choose a license for RenderSync's code and weights and add a LICENSE file -->
-<!-- The RenderSync source code and pretrained weights are released under the [TODO](LICENSE) license. -->
+The RenderSync source code and pretrained weights are released under the [CC BY-NC 4.0](LICENSE) license
+(non-commercial use only).
 
 Third-party code in `third_party/` keeps its original license and file-level notices (see
 [third_party/README.md](third_party/README.md)): GAGAvatar (MIT), the GAGAvatar tracker (CC BY-NC 4.0), DINOv2 (Apache-2.0), PyTorch3D (BSD-3-Clause), the
