@@ -2,14 +2,14 @@
 # RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion
 
 <!-- TODO: fill in the links, or delete the badges that do not exist yet -->
-<!-- <a href="https://arxiv.org/abs/XXXX.XXXXX">
+<a href="https://arxiv.org/abs/XXXX.XXXXX">
   <img src="https://img.shields.io/badge/arXiv-XXXX.XXXXX-%23B31B1B">
 </a>
 <a href="https://huggingface.co/Morris88826/RenderSync">
   <img src="https://img.shields.io/badge/🤗%20Hugging%20Face-Models-FFD21E">
 </a>
 <a href="https://morris88826.github.io/RenderSync/"><img src="https://img.shields.io/badge/Demo%20Page-online-brightgreen"></a>
-<br> -->
+<br>
 
 This is the official repository for the paper
 
@@ -25,7 +25,7 @@ Texas A&M University, College Station, TX, USA
 
 Audio-driven face animation has recently benefited from advances in audio-to-motion modeling and photorealistic neural rendering. However, these components are often designed in isolation, making it difficult to construct modular systems that operate under strict streaming constraints. In this work, we present a streaming framework that bridges audio-driven FLAME motion prediction with 3D Gaussian avatar rendering. A causal audio encoder and motion predictor (SA2F) process speech in 40 ms steps, with a configurable look-ahead (0–200 ms) that trades latency for accuracy. To improve lip synchronization, a refinement module (AVSM) predicts residual corrections to the FLAME motion and is trained with supervision from rendered frames. This design keeps motion prediction in an explicit FLAME parameter space while keeping the Gaussian renderer frozen, allowing the same trained motion and refinement modules to be reused across identities without per-subject fine-tuning.
 
-For more information, please check out our [Demo Page](https://anonymized0826.github.io/RenderSync/).
+For more information, please check out our [Demo Page](https://morris88826.github.io/RenderSync/).
 
 ## Highlights
 - **Real-time streaming** on a single RTX 4090, with RTF ≤ 0.80 including rendering and 72–272 ms end-to-end latency, depending on the look-ahead ([benchmark](docs/benchmark.md))
@@ -166,7 +166,7 @@ If you find this work useful, please cite:
 ## License
 
 <!-- TODO: choose a license for RenderSync's code and weights and add a LICENSE file -->
-The RenderSync source code and pretrained weights are released under the [TODO](LICENSE) license.
+<!-- The RenderSync source code and pretrained weights are released under the [TODO](LICENSE) license. -->
 
 Third-party code in `third_party/` keeps its original license and file-level notices (see
 [third_party/README.md](third_party/README.md)): GAGAvatar (MIT), the GAGAvatar tracker (CC BY-NC 4.0), DINOv2 (Apache-2.0), PyTorch3D (BSD-3-Clause), the

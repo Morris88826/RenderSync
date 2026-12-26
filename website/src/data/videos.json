@@ -1,0 +1,74 @@
+{
+  "comparison": {
+    "methods": [
+      {
+        "key": "gt",
+        "label": "Ground truth",
+        "file": "gt"
+      },
+      {
+        "key": "sadtalker",
+        "label": "SadTalker",
+        "venue": "CVPR 2023",
+        "file": "sadtalker"
+      },
+      {
+        "key": "ditto",
+        "label": "Ditto",
+        "venue": "ACM MM 2025",
+        "file": "ditto"
+      },
+      {
+        "key": "ours_no_avsm",
+        "label": "Ours (−AVSM)",
+        "newRow": true,
+        "file": "sa2f_la200"
+      },
+      {
+        "key": "ours",
+        "label": "Ours",
+        "file": "sa2f_la200+avsm_la200"
+      },
+      {
+        "key": "ours_gtpose",
+        "label": "Ours (+GT pose)",
+        "file": "sa2f_la200+avsm_la200_gtcam_gteyes"
+      }
+    ],
+    "samples": [
+      "467",
+      "432"
+    ]
+  },
+  "crossIdentity": [
+    {
+      "title": "Identity 1",
+      "src": "/cross_identity/id1/video.mp4",
+      "reference": "/cross_identity/id1/image.png"
+    },
+    {
+      "title": "Identity 2",
+      "src": "/cross_identity/id2/video.mp4",
+      "reference": "/cross_identity/id2/image.png"
+    },
+    {
+      "title": "Identity 3",
+      "src": "/cross_identity/id3/video.mp4",
+      "reference": "/cross_identity/id3/image.png"
+    }
+  ],
+  "multiview": [
+    {
+      "title": "Azimuth −30°",
+      "src": "/multiview/multiview_e0_a-30.mp4"
+    },
+    {
+      "title": "Azimuth 0° (frontal)",
+      "src": "/multiview/multiview_e0_a0.mp4"
+    },
+    {
+      "title": "Azimuth +30°",
+      "src": "/multiview/multiview_e0_a30.mp4"
+    }
+  ]
+}
