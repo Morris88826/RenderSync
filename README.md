@@ -178,11 +178,14 @@ RenderSync/
 If you find this work useful, please cite:
 
 ```bibtex
-@inproceedings{rendersync,
-  title     = {RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
-  author    = {Mu-Ruei Tseng and Samir Patro and Xin Li},
-  booktitle = {TODO},
-  year      = {TODO}
+@misc{tseng2026rendersyncstreamingflametogaussianavatars,
+      title={RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion}, 
+      author={Mu-Ruei Tseng and Samir Patro and Xin Li},
+      year={2026},
+      eprint={2612.42936},
+      archivePrefix={arXiv},
+      primaryClass={cs.CV},
+      url={https://arxiv.org/abs/2612.42936}, 
 }
 ```
 
