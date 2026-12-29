@@ -2,8 +2,8 @@
 # RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion
 
 <!-- TODO: fill in the links, or delete the badges that do not exist yet -->
-<a href="https://arxiv.org/abs/XXXX.XXXXX">
-  <img src="https://img.shields.io/badge/arXiv-XXXX.XXXXX-%23B31B1B">
+<a href="https://arxiv.org/abs/2612.42936">
+  <img src="https://img.shields.io/badge/arXiv-2612.42936-%23B31B1B">
 </a>
 <a href="https://huggingface.co/Morris88826/RenderSync">
   <img src="https://img.shields.io/badge/🤗%20Hugging%20Face-Models-FFD21E">
