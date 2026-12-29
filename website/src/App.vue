@@ -331,11 +331,14 @@ const perf = [
   { method: "Ours (LA 200)", la: "200", compute: "31.8", total: "272", rtfMotion: "0.42", rtfRender: "0.80", ours: true },
 ];
 
-const bibtex = `@inproceedings{rendersync,
-  title     = {RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
-  author    = {Mu-Ruei Tseng and Samir Patro and Xin Li},
-  booktitle = {TODO},
-  year      = {TODO}
+const bibtex = `@misc{tseng2026rendersyncstreamingflametogaussianavatars,
+  title={RenderSync: Streaming FLAME-to-Gaussian Avatars with Renderer-Guided Audio-Driven Motion},
+  author={Mu-Ruei Tseng and Samir Patro and Xin Li},
+  year={2026},
+  eprint={2612.42936},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2612.42936},
 }`;
 const copied = ref(false);
 const copyBibtex = async () => {
@@ -347,7 +350,7 @@ const copyBibtex = async () => {
 const links = [
   {
     label: "Paper",
-    href: "", // TODO: paper URL
+    href: "https://arxiv.org/abs/2612.42936",
     external: true,
     icon: "M4 0a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V4.5L9.5 0H4zm5 1.5V4a1 1 0 0 0 1 1h2.5V14a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5h5zM5 8h6v1H5V8zm0 2.5h6v1H5v-1z",
   },
